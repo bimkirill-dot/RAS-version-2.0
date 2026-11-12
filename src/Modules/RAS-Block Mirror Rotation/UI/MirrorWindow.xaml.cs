@@ -22,6 +22,11 @@ namespace RASv2.BlockMirrorRotation.UI
 
         public bool RenameGrids => Rename.IsChecked == true;
 
+        /// <summary>Снимки листов до и после; null — не нужны, пусто — все листы, иначе — часть номера или имени.</summary>
+        public string ShotsFilterText => Shots.IsChecked == true ? ShotsFilter.Text.Trim() : null;
+
+        private void Shots_Changed(object sender, RoutedEventArgs e) => ShotsFilterRow.IsEnabled = Shots.IsChecked == true;
+
         private void Go_Click(object sender, RoutedEventArgs e) => DialogResult = true;
     }
 }

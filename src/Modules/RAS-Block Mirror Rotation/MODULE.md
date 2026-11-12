@@ -22,5 +22,7 @@
 - `Logic\` — без Revit API, с тестами (`tests\RASv2.Tests\BlockMirrorTests.cs`): отражение по парам точек, имена осей
   (`GridNaming.cs`), сторона кружков (`BubbleSides.cs`), нулевые сегменты размеров (`ZeroSegments.cs`).
 - Журнал каждого запуска — `%LocalAppData%\RAS_v_2.0\RAS-Block Mirror Rotation\Журналы\`.
+- Снимки листов до и после (галочка в окне, для разбора доработок) — `Revit\SheetShots.cs`, папка
+  `%LocalAppData%\RAS_v_2.0\RAS-Block Mirror Rotation\Снимки\<дата время>\до | после`.
 
 Описание до реализации и решения — `DECISIONS.md`.

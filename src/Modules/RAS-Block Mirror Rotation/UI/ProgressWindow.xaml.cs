@@ -13,8 +13,12 @@ namespace RASv2.BlockMirrorRotation.UI
         private readonly int _total;
         private DateTime _drawn = DateTime.MinValue;
 
-        public ProgressWindow(string what, int total)
+        private readonly string _unit;
+
+        /// <param name="unit">Что считаем в строке хода: «Вид», «Лист».</param>
+        public ProgressWindow(string what, int total, string unit = "Вид")
         {
+            _unit = unit;
             RASv2.Core.WindowTheme.Apply(this);
             InitializeComponent();
             _total = Math.Max(1, total);
@@ -27,7 +31,7 @@ namespace RASv2.BlockMirrorRotation.UI
             if (DateTime.Now - _drawn < TimeSpan.FromMilliseconds(200)) return;
             _drawn = DateTime.Now;
             Bar.Value = index;
-            StepText.Text ="Вид " + (index + 1) + " из " + _total + ": " + name;
+            StepText.Text = _unit + " " + (index + 1) + " из " + _total + ": " + name;
             // перерисовать окно сейчас, не дожидаясь конца работы
             Dispatcher.Invoke(DispatcherPriority.Background, new Action(() => { }));
         }

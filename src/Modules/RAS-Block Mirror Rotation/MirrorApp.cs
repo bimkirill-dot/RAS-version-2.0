@@ -43,6 +43,9 @@ namespace RASv2.BlockMirrorRotation
             public DateTime Posted;
             public bool Changed;
             public string Journal;
+            // снимки листов: какие листы и куда; не нужны — null
+            public List<ElementId> ShotSheets;
+            public string ShotsDir;
         }
 
         public void Start(IModuleContext context)
@@ -109,12 +112,27 @@ namespace RASv2.BlockMirrorRotation
                 {
                     progress.Close();
                 }
+                // снимки листов до отражения — модель ещё не тронута
+                List<ElementId> shotSheets = null;
+                string shotsDir = null, shotsLine = null;
+                if (window.ShotsFilterText != null)
+                {
+                    var sheets = SheetShots.Sheets(doc, window.ShotsFilterText);
+                    shotSheets = sheets.Select(s => s.Id).ToList();
+                    shotsDir = Path.Combine(_context.LocalDataDir, "Снимки", DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss"));
+                    shotsLine = Shots(app, doc, shotSheets, Path.Combine(shotsDir, "до"), "Снимки листов до отражения");
+                }
                 var journal = new StringBuilder();
                 journal.AppendLine($"Отразить блок — {doc.Title}, {DateTime.Now:dd.MM.yyyy HH:mm}, {Environment.UserName}, Revit {_context.RevitYear}, сборка {_context.BuildId}");
                 journal.AppendLine($"Запомнено: видов {snapshot.Views.Count}, осей и уровней {snapshot.Views.Sum(v => v.Datums.Count)}, марок {snapshot.Views.Sum(v => v.Tags.Count)}, " +
                                    $"отметок {snapshot.Views.Sum(v => v.Spots.Count)}, размеров {snapshot.Views.Sum(v => v.Dimensions.Count)}, текстов {snapshot.Views.Sum(v => v.Texts.Count)}, " +
                                    $"прочего {snapshot.Views.Sum(v => v.Others.Count)}; точек модели для поиска отражения — {snapshot.ModelPoints.Count}");
-                _pending = new Pending { Doc = doc, Snapshot = snapshot, RenameGrids = window.RenameGrids, Posted = DateTime.Now, Journal = journal.ToString() };
+                if (shotsLine != null) journal.AppendLine(shotsLine);
+                _pending = new Pending
+                {
+                    Doc = doc, Snapshot = snapshot, RenameGrids = window.RenameGrids, Posted = DateTime.Now, Journal = journal.ToString(),
+                    ShotSheets = shotSheets, ShotsDir = shotsDir,
+                };
                 _context.Log.Info("Отразить блок: оформление запомнено (" + doc.Title + "), запускаю «Отразить проект»");
                 app.PostCommand(RevitCommandId.LookupPostableCommandId(PostableCommand.MirrorProject));
             }
@@ -218,6 +236,7 @@ namespace RASv2.BlockMirrorRotation
                 journal.AppendLine($"Восстановлено: видов {report.Views} (не вышло {report.ViewsFailed}), осей и уровней {report.Datums}, марок {report.Tags}, " +
                                    $"отметок {report.Spots}, размеров целы {report.Dimensions}, построено заново {report.DimensionsRebuilt}, текстов {report.Texts}, " +
                                    $"прочее на месте {report.Others}, осей переименовано {report.Renamed}; строк итога {report.Rows.Count + report.RowsDropped}");
+                if (p.ShotSheets != null) journal.AppendLine(Shots(app, doc, p.ShotSheets, Path.Combine(p.ShotsDir, "после"), "Снимки листов после восстановления"));
                 foreach (var n in report.Notes) journal.AppendLine("  · " + n);
                 foreach (var r in report.Rows) journal.AppendLine($"  {r.View} | {r.Element} | {r.Problem}");
                 if (report.RowsDropped > 0) journal.AppendLine($"  … и ещё {report.RowsDropped} строк — не показаны");
@@ -239,6 +258,28 @@ namespace RASv2.BlockMirrorRotation
                 TaskDialog.Show(Title, "Восстановление оформления прервалось — подробности в журнале плагина («О плагине» → «Показать журнал ошибок»). " +
                                        "Отражение осталось; отменить всё — Ctrl+Z.");
             }
+        }
+
+        /// <summary>Снимки листов в папку — с ходом; строка для журнала: сколько, куда, что не вышло.</summary>
+        private static string Shots(UIApplication app, Document doc, List<ElementId> sheets, string folder, string what)
+        {
+            var errors = new List<string>();
+            int done;
+            var progress = new ProgressWindow(what, sheets.Count, "Лист");
+            new WindowInteropHelper(progress).Owner = app.MainWindowHandle;
+            progress.Show();
+            try
+            {
+                done = SheetShots.Export(doc, sheets, folder, (i, name) => progress.Step(i, name), errors);
+            }
+            finally
+            {
+                progress.Close();
+            }
+            var line = new StringBuilder($"{what}: {done} из {sheets.Count} — {folder}");
+            foreach (var e in errors.Take(20)) line.Append(Environment.NewLine + "  снимок не вышел — " + e);
+            if (errors.Count > 20) line.Append(Environment.NewLine + "  … и ещё " + (errors.Count - 20));
+            return line.ToString();
         }
 
         private void Fail(UIApplication app, StringBuilder journal, string message)
