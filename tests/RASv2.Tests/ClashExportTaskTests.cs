@@ -718,6 +718,29 @@ namespace RASv2.Tests
                 Check(string.Join(";", sources.Select(s => s.Host + "/" + s.Year)) == "10.10.1.88/2026;192.168.1.250/2023;10.10.1.88/2023",
                       "пары «сервер · версия» — из настроек каждой версии");
             });
+            yield return Case("временная папка выгрузки: своя у компьютера, пусто или недоступна — обычная (12.11.2026)", () =>
+            {
+                var dir = Path.Combine(Path.GetTempPath(), "RASv2.Tests", "temp-" + Guid.NewGuid().ToString("N"));
+                var file = Path.Combine(dir, "Временная папка.txt");
+                try
+                {
+                    Check(ExportTemp.Load(file) == "", "файла нет — пусто");
+                    ExportTemp.Save(@" D:\Temp ", file);
+                    Check(ExportTemp.Load(file) == @"D:\Temp", "записана и прочитана");
+                    Check(ExportTemp.RootOf(@"D:\Temp") == @"D:\Temp\RAS_v_2.0\NWC" && ExportTemp.RootOf(" ") == ExportTemp.DefaultRoot, "подпапка плагина");
+                    Check(ExportTemp.Resolve(@"D:\Temp", r => true, out var note) == @"D:\Temp\RAS_v_2.0\NWC" && note == null, "доступна — она");
+                    Check(ExportTemp.Resolve(@"Q:\Нет", r => false, out note) == ExportTemp.DefaultRoot && note.Contains(@"Q:\Нет"), "недоступна — обычная, с пояснением");
+                    Check(ExportTemp.Resolve("", r => false, out note) == ExportTemp.DefaultRoot && note == null, "пусто — обычная без пояснения");
+                    ExportTemp.Save("", file);
+                    Check(!File.Exists(file) && ExportTemp.Load(file) == "", "пусто — файл убран");
+                    Check(ExportTemp.Check("") == null && ExportTemp.Check(@"D:\Temp") == null && ExportTemp.Check(@"\\srv\temp") == null, "верные пути");
+                    Check(ExportTemp.Check("Temp") != null && ExportTemp.Check(@"D:\Te*mp") != null, "не полный путь и недопустимые знаки");
+                }
+                finally
+                {
+                    try { Directory.Delete(dir, true); } catch (IOException) { }
+                }
+            });
             yield return Case("выгрузка NWC: план — модели строк без подзадач, одна NWC один раз, модели задачи без подзадач, несостыковки", () =>
             {
                 var roots = Sample(out var high, out var mid);

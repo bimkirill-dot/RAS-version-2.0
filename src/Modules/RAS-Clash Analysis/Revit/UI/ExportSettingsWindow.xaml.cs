@@ -48,6 +48,8 @@ namespace RASv2.ClashAnalysis.UI
             ReportStatuses.ItemsSource = _statuses;
             foreach (var g in ReportOptions.GroupModes) GroupMode.Items.Add(g);
             FillAll(settings);
+            // временная папка — из файла этого компьютера, не из общих настроек (12.11.2026)
+            TempFolder.Text = _tempLoaded = ExportTemp.Load();
             Nav.SelectedIndex = 0;
             _ready = true;
             UpdateExample();
@@ -56,6 +58,9 @@ namespace RASv2.ClashAnalysis.UI
         }
 
         private readonly string _opened;
+        // временная папка: показана ли в окне (в окне параметров задачи — нет) и какой была при открытии
+        private bool _withTemp = true;
+        private readonly string _tempLoaded;
 
         /// <summary>
         /// Параметры выгрузки задачи (панель строки → «Настройки NWC Exporter» → «Изменить»; разработчик, 03.11.2026: «то же, что
@@ -68,9 +73,17 @@ namespace RASv2.ClashAnalysis.UI
             FileButtons.Visibility = Visibility.Collapsed;
             NavBox.Visibility = Visibility.Collapsed;
             Nav.SelectedIndex = 1;
+            _withTemp = false;
             OptionRowOf(Scope).Visibility = Visibility.Collapsed;
             NameBlock.Visibility = Visibility.Collapsed;
             Width = 780;
+        }
+
+        private void TempBrowse_Click(object sender, RoutedEventArgs e)
+        {
+            var current = TempFolder.Text.Trim();
+            var path = FolderDialog.Pick(this, Directory.Exists(current) ? current : "", "Временная папка выгрузки");
+            if (path != null) TempFolder.Text = path;
         }
 
         private void BackupBrowse_Click(object sender, RoutedEventArgs e)
@@ -106,7 +119,7 @@ namespace RASv2.ClashAnalysis.UI
             TrimAfter.Text, BlockMasks.Text, DateFormat.SelectedIndex, ParallelCopies.Text,
             string.Join(";", _departments.Select(d => d.Department)), Picked(_fields), Picked(_statuses), GroupMode.SelectedIndex,
             FilteredOnly.IsChecked, RvtAudit.IsChecked, RvtWorksets.SelectedIndex, RvtOverwrite.IsChecked, RvtTrimAfter.Text,
-            ResaveCompact.IsChecked, ResaveAudit.IsChecked, ResaveBackup.Text);
+            ResaveCompact.IsChecked, ResaveAudit.IsChecked, ResaveBackup.Text, TempFolder.Text);
 
         private static string Picked(ObservableCollection<Pick> picks) => string.Join(";", picks.Where(p => p.On).Select(p => p.Name));
 
@@ -185,6 +198,9 @@ namespace RASv2.ClashAnalysis.UI
         private void UpdateExample()
         {
             ResaveBackupNote.Text = ResaveBackup.Text.Trim().Length == 0 ? "Пусто — на этом компьютере: " + ResaveOptions.DefaultBackupDir : "";
+            TempFolderNote.Text = TempFolder.Text.Trim().Length == 0
+                ? "Пусто — обычная временная папка: " + ExportTemp.DefaultRoot
+                : "Копии моделей — в " + ExportTemp.RootOf(TempFolder.Text);
             var rvt = ExportNames.NwcName(SampleModel, RvtTrimAfter.Text, out var rvtMatches);
             RvtNameExample.Text = "Пример: " + SampleModel + " → " + rvt + ".rvt" +
                                   (RvtTrimAfter.Text.Trim().Length == 0 ? " (имя модели)" : rvtMatches ? "" : " (в имени нет «" + RvtTrimAfter.Text.Trim() + "» — как есть)");
@@ -212,6 +228,20 @@ namespace RASv2.ClashAnalysis.UI
         {
             var collected = Collect();
             if (collected == null) return;
+            // временная папка — не в общих настройках, а в файле этого компьютера (окно параметров задачи её не показывает)
+            if (_withTemp && TempFolder.Text.Trim() != _tempLoaded)
+            {
+                try
+                {
+                    ExportTemp.Save(TempFolder.Text);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    RASv2.Core.Log.Write("ClashAnalysis", "Задачи выгрузки: временная папка не записана", ex);
+                    ShowError("Временная папка не записана: " + ex.Message);
+                    return;
+                }
+            }
             _settings.CopyFrom(collected);
             DialogResult = true;
         }
@@ -337,6 +367,8 @@ namespace RASv2.ClashAnalysis.UI
             if (masks != null) return masks;
             if (!int.TryParse(ParallelCopies.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var copies) || copies < 1 || copies > 8)
                 return "Копий с Revit Server одновременно — число от 1 до 8.";
+            var temp = _withTemp ? ExportTemp.Check(TempFolder.Text) : null;
+            if (temp != null) return temp;
             if (!_statuses.Any(p => p.On)) return "Настройки отчётов: отметьте хотя бы один статус — иначе в отчёте будет только сводка.";
             return ExportNodes.CheckDepartmentCodes(_departments.Select(d => d.Department));
         }

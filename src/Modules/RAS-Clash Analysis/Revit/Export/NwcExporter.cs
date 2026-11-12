@@ -55,7 +55,8 @@ namespace RASv2.ClashAnalysis.Export
     /// </summary>
     internal sealed class NwcExporter
     {
-        public static string TempRoot => Path.Combine(Path.GetTempPath(), "RAS_v_2.0", "NWC");
+        /// <summary>Временная папка — своя у этого компьютера («Общее» шестерёнки, 12.11.2026), не задана — обычная (ExportTemp).</summary>
+        public static string TempRoot => ExportTemp.Root;
         public static string HistoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "RAS_v_2.0", "RAS-Clash Analysis", "Выгрузка NWC", "история.json");
 
@@ -95,7 +96,9 @@ namespace RASv2.ClashAnalysis.Export
             _j.Line($"Выгрузка NWC — «{title}»");
             _j.Line($"Revit {_app.VersionNumber} ({_app.SubVersionNumber}, сборка {_app.VersionBuild}), {Environment.UserName} на {Environment.MachineName}, " +
                     $"плагин {typeof(NwcExporter).Assembly.GetName().Version}, .NET {Environment.Version}");
-            _j.Line($"Временная папка: {TempRoot}; свободно на диске: {FreeSpace(TempRoot)}");
+            var temp = ExportTemp.Resolve(ExportTemp.Load(), ExportTemp.CanUse, out var tempNote);
+            _j.Line($"Временная папка: {temp}; свободно на диске: {FreeSpace(temp)}");
+            if (tempNote != null) _j.Line("   " + tempNote);
             _j.Line($"Удалять перед выгрузкой: связи Revit {Yes(common.RemoveRevitLinks)}, DWG и CAD {Yes(common.RemoveCad)}, облака точек {Yes(common.RemovePointClouds)}, IFC {Yes(common.RemoveIfc)} (общие; строка может задать свои)");
             if (jobs.Any(x => x.RvtPath != null))
             {

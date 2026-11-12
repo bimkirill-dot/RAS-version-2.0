@@ -202,6 +202,20 @@
                         <TextBox Grid.Column="1" x:Name="ParallelCopies" Width="60" HorizontalAlignment="Left" />
                     </Grid>
                 </Border>
+                <!-- временная папка — своя у каждого компьютера, не общая (разработчик, 12.11.2026: диски у всех разные) -->
+                <Border Style="{StaticResource OptionRow}">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="320" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource OptionName}" Text="Временная папка (на этом компьютере)" />
+                        <DockPanel Grid.Column="1">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xF12B;" Margin="6,0,0,0"
+                                    Click="TempBrowse_Click" ToolTip="Выбрать папку" />
+                            <TextBox x:Name="TempFolder" TextChanged="Any_Changed"
+                                     ToolTip="Сюда копируются модели с Revit Server перед выгрузкой и пишутся NWC до замены прежних — нужно место: несколько ГБ на модель. Только для этого компьютера; пусто — обычная временная папка Windows" />
+                        </DockPanel>
+                    </Grid>
+                </Border>
+                <TextBlock x:Name="TempFolderNote" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="320,6,0,0" />
                 <DockPanel Margin="0,10,0,0">
                     <TextBlock DockPanel.Dock="Left" FontFamily="Segoe MDL2 Assets" FontSize="14" Text="&#xE7BA;" Foreground="{StaticResource NoteWarn}"
                                Margin="0,1,8,0" VerticalAlignment="Top" />
