@@ -82,6 +82,21 @@ namespace RASv2.BlockMirrorRotation
                     TaskDialog.Show(Title, "Плагин ещё ждёт команду Revit «Отразить проект», запущенную раньше. Выполните или отмените её окно.");
                     return;
                 }
+                // «Отразить проект» Revit выполняет только на плане: на листе или разрезе переданная команда остаётся в очереди
+                // и не выполняется, а следующий запуск падает «more than one command are posted» (12.11.2026, снимки листов)
+                var mirrorId = RevitCommandId.LookupPostableCommandId(PostableCommand.MirrorProject);
+                if (!app.CanPostCommand(mirrorId))
+                {
+                    TaskDialog.Show(Title, "Revit сейчас не может выполнить «Отразить проект» — вероятно, ещё ждёт прежнюю команду. " +
+                                           "Перезапустите Revit и нажмите «Отразить блок» снова.");
+                    return;
+                }
+                var plan = PlanFor(app.ActiveUIDocument);
+                if (plan == null)
+                {
+                    TaskDialog.Show(Title, "В файле нет ни одного плана — «Отразить проект» Revit выполняет только на плане.");
+                    return;
+                }
                 var busy = BusyWorksets(doc, app.Application.Username);
                 if (busy != null)
                 {
@@ -133,8 +148,9 @@ namespace RASv2.BlockMirrorRotation
                     Doc = doc, Snapshot = snapshot, RenameGrids = window.RenameGrids, Posted = DateTime.Now, Journal = journal.ToString(),
                     ShotSheets = shotSheets, ShotsDir = shotsDir,
                 };
-                _context.Log.Info("Отразить блок: оформление запомнено (" + doc.Title + "), запускаю «Отразить проект»");
-                app.PostCommand(RevitCommandId.LookupPostableCommandId(PostableCommand.MirrorProject));
+                if (!(app.ActiveUIDocument.ActiveView is ViewPlan)) app.ActiveUIDocument.ActiveView = plan;
+                _context.Log.Info("Отразить блок: оформление запомнено (" + doc.Title + "), запускаю «Отразить проект» на виде «" + plan.Name + "»");
+                app.PostCommand(mirrorId);
             }
             catch (Exception ex)
             {
@@ -142,6 +158,19 @@ namespace RASv2.BlockMirrorRotation
                 _context.Log.Error("Отразить блок: не запущено", ex);
                 TaskDialog.Show(Title, "Не получилось запустить — подробности в журнале плагина («О плагине» → «Показать журнал ошибок»).");
             }
+        }
+
+        /// <summary>План, на котором выполнить «Отразить проект»: открытый, если это план, иначе — план с листа, иначе любой; нет — null.</summary>
+        private static ViewPlan PlanFor(UIDocument uidoc)
+        {
+            if (uidoc.ActiveView is ViewPlan active && !active.IsTemplate) return active;
+            var doc = uidoc.Document;
+            var plans = new FilteredElementCollector(doc).OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
+                .Where(v => !v.IsTemplate && (v.ViewType == ViewType.FloorPlan || v.ViewType == ViewType.EngineeringPlan ||
+                                              v.ViewType == ViewType.CeilingPlan))
+                .ToList();
+            var placed = new HashSet<ElementId>(new FilteredElementCollector(doc).OfClass(typeof(Viewport)).Cast<Viewport>().Select(p => p.ViewId));
+            return plans.FirstOrDefault(v => placed.Contains(v.Id)) ?? plans.FirstOrDefault();
         }
 
         /// <summary>Рабочие наборы, занятые другими (совместная работа); никто не занял — null.</summary>
