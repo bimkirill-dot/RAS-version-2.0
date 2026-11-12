@@ -206,7 +206,7 @@
                 <Border Style="{StaticResource OptionRow}">
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="320" /><ColumnDefinition /></Grid.ColumnDefinitions>
-                        <TextBlock Style="{StaticResource OptionName}" Text="Временная папка (на этом компьютере)" />
+                        <TextBlock Style="{StaticResource OptionName}" Text="Временная папка" />
                         <DockPanel Grid.Column="1">
                             <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xF12B;" Margin="6,0,0,0"
                                     Click="TempBrowse_Click" ToolTip="Выбрать папку" />

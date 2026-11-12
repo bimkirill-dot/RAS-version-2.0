@@ -199,7 +199,7 @@ namespace RASv2.ClashAnalysis.UI
         {
             ResaveBackupNote.Text = ResaveBackup.Text.Trim().Length == 0 ? "Пусто — на этом компьютере: " + ResaveOptions.DefaultBackupDir : "";
             TempFolderNote.Text = TempFolder.Text.Trim().Length == 0
-                ? "Пусто — обычная временная папка: " + ExportTemp.DefaultRoot
+                ? "Пусто — временная папка по умолчанию: " + ExportTemp.DefaultRoot
                 : "Копии моделей — в " + ExportTemp.RootOf(TempFolder.Text);
             var rvt = ExportNames.NwcName(SampleModel, RvtTrimAfter.Text, out var rvtMatches);
             RvtNameExample.Text = "Пример: " + SampleModel + " → " + rvt + ".rvt" +
