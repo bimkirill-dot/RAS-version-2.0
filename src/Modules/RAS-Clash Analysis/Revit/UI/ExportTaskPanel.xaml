@@ -187,7 +187,7 @@
                 <Border Style="{StaticResource SectionHead}">
                     <TextBlock Style="{StaticResource SectionTitle}" Text="Модели" />
                 </Border>
-                <!-- от кого и «Изменить» (у подзадачи), «Убрать выбранные»; сколько моделей — в шапке таблицы (разработчик, 09.11.2026:
+                <!-- «из подзадач» (у строки с подзадачами), «Убрать выбранные»; сколько моделей — в шапке таблицы (разработчик, 09.11.2026:
                      «количество показывается ужасно — в таблицу») -->
                 <Grid x:Name="ModelsHeadRow" Style="{StaticResource RowGrid}">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" SharedSizeGroup="Cap" /><ColumnDefinition /><ColumnDefinition Width="36" /><ColumnDefinition Width="Auto" SharedSizeGroup="Side" /></Grid.ColumnDefinitions>
@@ -196,9 +196,8 @@
                         <TextBlock x:Name="ModelsSummary" VerticalAlignment="Center" Margin="0,4,12,4" Visibility="Collapsed" />
                         <Button x:Name="ModelsShow" Style="{StaticResource SideLink}" Margin="0,0,12,0" Click="ModelsShow_Click" />
                         <!-- пакетное удаление (разработчик, 05.11.2026): выделить в списке (Ctrl, Shift, Ctrl+A) — убрать разом; Delete — то же -->
-                        <!-- «от «…»» и «Изменить» — здесь же, слева (справа на узкой панели они уходили на вторую строку под пустой) -->
-                        <TextBlock x:Name="ModelsFrom" Style="{StaticResource From}" VerticalAlignment="Center" />
-                        <Button x:Name="ModelsLink" Style="{StaticResource SideLink}" Margin="0,0,12,0" Click="ModelsLink_Click" />
+                        <!-- у строки с подзадачами — «из подзадач» (12.11.2026: своих моделей у неё нет; «Изменить» / «Вернуть» убраны) -->
+                        <TextBlock x:Name="ModelsFrom" Style="{StaticResource From}" VerticalAlignment="Center" Margin="0,4,12,4" />
                         <Button x:Name="ModelsRemove" Style="{StaticResource SideLink}" Margin="0,0,12,0" Click="RemoveSelected_Click"
                                 Visibility="Collapsed" />
                     </WrapPanel>

@@ -69,7 +69,7 @@ namespace RASv2.Tests
                 var roots = Sample(out var high, out var mid);
                 var top = roots[0];
                 var s1 = high.Children[0];
-                Check(ExportNodes.ModelsOf(high).Count == 7 && ExportNodes.OwnerOf(high, s => s.Models) == top, "модели — от задачи");
+                Check(ExportNodes.ModelsOf(high).Count == 5 && ExportNodes.ModelsOf(top).Count == 5, "модели строки с подзадачами — из подзадач");
                 Check(ExportNodes.ModelsOf(s1).Count == 3 && ExportNodes.OwnerOf(s1, s => s.Models) == s1, "свои — вместо уровня выше");
                 Check(ExportNodes.FolderOf(s1) == @"\\srv\2025_Арман Кала 7 очередь" && ExportNodes.NwcFolderOf(s1) == @"{Блок}\NWC" &&
                       ExportNodes.TestsOf(s1).Single().EndsWith("КЖ-АР.xml"), "третий уровень — от подзадачи и задачи");
@@ -120,13 +120,13 @@ namespace RASv2.Tests
             yield return Case("блоки — из имён моделей: по номерам, без блока — последним; вписанный руками; {Блок} строки", () =>
             {
                 var roots = Sample(out var high, out _);
-                var blocks = ExportNodes.Blocks(ExportNodes.ModelsOf(high), common);
+                var blocks = ExportNodes.Blocks(roots[0].Settings.Models, common);
                 Check(string.Join(",", blocks.Select(b => (b.Name.Length == 0 ? "—" : b.Name) + b.Models.Count)) == "S013,S022,S101,—1",
                     string.Join(",", blocks.Select(b => b.Name + b.Models.Count)));
                 Check(ExportNodes.BlockOf(high.Children[0].Settings.Models[0], common) == "S01",
                     "{Блок} — общий у моделей строки; разные — пусто");
                 roots[0].Settings.Models.Last().Block = " S1 ";
-                Check(ExportNodes.Blocks(ExportNodes.ModelsOf(high), common)[0].Models.Count == 4, "Генплан — в S1 руками");
+                Check(ExportNodes.Blocks(roots[0].Settings.Models, common)[0].Models.Count == 4, "Генплан — в S1 руками");
                 Check(ExportNodes.NaturalCompare("S2", "S10") < 0 && ExportNodes.NaturalCompare("S10", "S9") > 0, "S2 раньше S10");
             });
             yield return Case("перенос — внутри своего уровня; копия — с вложенными, настройки отдельно", () =>
@@ -147,8 +147,8 @@ namespace RASv2.Tests
                 var roots = Sample(out _, out _);
                 var rows = ExportNodes.Rows(roots, new HashSet<ExportTask>());
                 string S(int i) => ExportNodes.Summary(rows[i]);
-                Check(S(0) == "2 подзадачи · 7 моделей", S(0));
-                Check(S(1) == "2 подзадачи · 7 моделей от «ArmanQala» · КЖ-АР.xml", S(1));
+                Check(S(0) == "2 подзадачи · 5 моделей", S(0));
+                Check(S(1) == "2 подзадачи · 5 моделей · КЖ-АР.xml", S(1));
                 Check(S(2) == "3 модели · КЖ-АР.xml · S1_ВК.nwf", "свои — без пометки: " + S(2));
                 Check(S(4) == "2 модели · МЕР.xml · S1_СК.nwf", S(4));
                 Check(S(5) == "2 модели", "задача без подзадач, без NWF: " + S(5));
@@ -431,12 +431,14 @@ namespace RASv2.Tests
                 Check(ExportNodes.IsServerPath(rsn.Path) && !ExportNodes.IsServerPath(@"\\srv\m.rvt") && !ExportNodes.IsServerPath("RSN://srv/папка"),
                     "путь Revit Server");
                 var roots = Sample(out var high, out _);
-                Check(ExportNodes.CheckNwcNames(high, common) == null, "верные имена");
-                roots[0].Settings.Models.Add(new ExportModel { Path = @"\\другой\0000_01_01_S1_KJ01_01_M3 копия.rvt" });
-                var twin = ExportNodes.CheckNwcNames(high, common);
+                var hs1 = high.Children[0];
+                Check(ExportNodes.CheckNwcNames(hs1, common) == null, "верные имена");
+                hs1.Settings.Models.Add(new ExportModel { Path = @"\\другой\0000_01_01_S1_KJ01_01_M3 копия.rvt" });
+                var twin = ExportNodes.CheckNwcNames(hs1, common);
                 Check(twin != null && twin.Contains("копия"), "две модели — один NWC: " + twin);
-                roots[0].Settings.Models.Last().NwcName = "a:b";
-                Check(ExportNodes.CheckNwcNames(high, common) != null, "недопустимые знаки");
+                Check(ExportNodes.CheckNwcNames(high, common) == null, "у строки с подзадачами — проверяется в подзадачах");
+                hs1.Settings.Models.Last().NwcName = "a:b";
+                Check(ExportNodes.CheckNwcNames(hs1, common) != null, "недопустимые знаки");
                 Check(ExportNodes.CheckDepartmentCodes(new[] { "KJ", "AR", "" }) == null, "коды верные");
                 Check(ExportNodes.CheckDepartmentCodes(new[] { "KJ01" }) != null && ExportNodes.CheckDepartmentCodes(new[] { "KJ", "kj" }) != null,
                     "цифры в коде и повтор");
@@ -458,7 +460,7 @@ namespace RASv2.Tests
 
                 var roots = Sample(out var high, out var mid);
                 var top = roots[0];
-                top.Settings.Models.Last().Block = "S1";
+                high.Children[0].Settings.Models.Last().Block = "S1";
                 top.Settings.HideSets.Add(SearchSets.FromName("временн"));
                 top.Settings.Edited = new ModelDateFilter { On = true, Mode = ModelDateFilter.Between, From = new DateTime(2026, 11, 1), To = new DateTime(2026, 11, 3) };
                 mid.Settings.ReportFormats = new List<string> { "XML" };
@@ -467,15 +469,15 @@ namespace RASv2.Tests
                 ExportFiles.Save(path, ExportFiles.FromTop(top));
                 back = ExportFiles.Load(path);
                 var copy = ExportFiles.ToTop(back.ProjectData, new[] { "ArmanQala" });
-                Check(copy.Name == "ArmanQala (2)" && copy.Settings.Folder == top.Settings.Folder && copy.Settings.Models.Count == 7 &&
-                      copy.Settings.Models.Last().Block == "S1" && copy.Settings.NwfName == null &&
+                Check(copy.Name == "ArmanQala (2)" && copy.Settings.Folder == top.Settings.Folder && copy.Settings.Models == null &&
+                      ExportNodes.ModelsOf(copy).Count == 5 && copy.Children[0].Children[0].Settings.Models.Last().Block == "S1" && copy.Settings.NwfName == null &&
                       copy.Settings.HideSets.Single().Text == "Элемент › Имя содержит «временн»" &&
                       copy.Settings.Edited.Mode == ModelDateFilter.Between && copy.Settings.Edited.To.Value.Day == 3, "задача: " + copy.Name);
                 var h = copy.Children[0];
                 var md = copy.Children[1];
-                Check(h.Parent == copy && h.Settings.Models == null && h.Settings.ReportFormats == null && ExportNodes.ModelsOf(h).Count == 7 &&
+                Check(h.Parent == copy && h.Settings.Models == null && h.Settings.ReportFormats == null && ExportNodes.ModelsOf(h).Count == 5 &&
                       h.Settings.Export != null && !h.Settings.Export.RemoveIfc && h.Settings.Export.Nwc.ViewName == "3D_Navisworks" &&
-                      h.Children.Count == 2 && h.Children[0].Settings.Models.Count == 3 && h.Children[0].Settings.MakeNwf, "от задачи — так и осталось от задачи");
+                      h.Children.Count == 2 && h.Children[0].Settings.Models.Count == 3 && h.Children[0].Settings.MakeNwf, "модели — из подзадач, остальное от задачи — так и осталось");
                 Check(md.Settings.Models.Count == 2 && string.Join(",", md.Settings.ReportFormats) == "XML" && md.Settings.MakeNwf &&
                       md.Settings.NwfName == "S1_СК", "свои — свои");
                 Check(copy.Settings != top.Settings && h.Settings.TestsFiles != high.Settings.TestsFiles, "копией");
@@ -497,10 +499,10 @@ namespace RASv2.Tests
                     "\"TestsFiles\":[\"t.xml\"],\"Xml\":true}}],\"Order\":3,\"Models\":[{\"Block\":null,\"NwcName\":null,\"Path\":\"a_S1_KJ01.rvt\"}]}}");
                 var v2 = ExportFiles.ToTop(ExportFiles.Load(path).ProjectData, new string[0]);
                 var hv2 = v2.Children.Single();
-                Check(v2.Settings.Folder == @"\\srv\П" && v2.Settings.Models.Count == 1 && v2.Settings.ServerFolder == "RSN://a/b" &&
+                Check(v2.Settings.Folder == @"\\srv\П" && v2.Settings.Models == null && ExportNodes.ModelsOf(v2).Count == 1 && v2.Settings.ServerFolder == "RSN://a/b" &&
                       v2.Settings.NwfName == null && string.Join(",", v2.Settings.ReportFormats) == "XML,HTML", "проект → задача");
                 Check(hv2.Settings.TestsFiles.Single() == "t.xml" && hv2.Settings.NwfName == "ВК" && hv2.Settings.NwfFolder == "NWF" && string.Join(",", hv2.Settings.ReportFormats) == "XML" &&
-                      ExportNodes.ModelsOf(hv2).Count == 1, "задача проекта → подзадача, модели — от задачи");
+                      hv2.Settings.Models.Count == 1, "задача проекта → подзадача, модели проекта — ей (своих у задачи с подзадачами нет)");
 
                 // 03.11.2026, днём: «скрыть» — строками «имя содержит»
                 path = Path.Combine(dir, "Задача со строками скрытия.json");
@@ -516,7 +518,8 @@ namespace RASv2.Tests
                     "\"Tasks\":[{\"Name\":\"S1\",\"Models\":[{\"Path\":\"a_S1_KJ01.rvt\"},{\"Path\":\"b_S1_AR01.rvt\"}],\"TestsFiles\":[\"s1.xml\"]}," +
                     "{\"Name\":\"S2\",\"Models\":[{\"Path\":\"a_S2_KJ01.rvt\"},{\"Path\":\"A_S1_KJ01.rvt\"}]}]}}");
                 var v1 = ExportFiles.ToTop(ExportFiles.Load(path).ProjectData, new string[0]);
-                Check(v1.Settings.Folder == @"\\srv\П" && v1.Settings.Models.Count == 3 && v1.Children.Count == 2, "модели — в задачу, без повторов");
+                Check(v1.Settings.Folder == @"\\srv\П" && ExportNodes.ModelsOf(v1).Count == 3 && v1.Children.Count == 2 && v1.Children[1].Settings.Models.Count == 3,
+                    "модели — в задачу без повторов, оттуда — подзадачам"); 
                 Check(v1.Settings.NwfFolder == "NWF" && v1.Settings.ReportFolder == @"Отчеты\{Дата}" && v1.Settings.NwcFolder == @"{Блок}\NWC",
                     "{Блок} в NWF и отчётах — прежние значения по умолчанию заменены, в NWC — остался");
                 Check(v1.Children[0].Settings.TestsFiles.Single() == "s1.xml" && ExportNodes.TestsOf(v1.Children[1]).Single() == "t.xml" &&
@@ -555,7 +558,7 @@ namespace RASv2.Tests
                     Check(string.Join(",", seen.Select(x => x.Name + x.StoreOrder)) == "ArmanQala1,Жк Нурлы2",
                         "у коллеги — обе, по порядковому номеру: " + string.Join(",", seen.Select(x => x.Name)));
                     var his = seen.Single(x => x.Name == "Жк Нурлы");
-                    Check(his.StoreId == mine.StoreId && his.Settings.Models.Count == 2 && his.Children.Single().Name == "Высокая критичность",
+                    Check(his.StoreId == mine.StoreId && ExportNodes.ModelsOf(his).Count == 2 && his.Children.Single().Name == "Высокая критичность",
                         "та же задача с моделями и подзадачами");
 
                     System.Threading.Thread.Sleep(30);
@@ -639,17 +642,45 @@ namespace RASv2.Tests
                     try { Directory.Delete(dir, true); } catch (IOException) { }
                 }
             });
-            yield return Case("модели подзадачи — и в задачу; дата изменения модели Revit Server", () =>
+            yield return Case("модели задачи с подзадачами — из подзадач (12.11.2026); дата изменения модели Revit Server", () =>
             {
-                var roots = Sample(out var high, out _);
+                var roots = Sample(out var high, out var mid);
                 var top = roots[0];
                 var s1 = high.Children[0];
+                var s2 = high.Children[1];
+                // своих у задачи с подзадачами нет (приводится при чтении файла): S1 (3) + S2 (2) у «Высокой», и S1 КЖ, АР «Средней» — те же пути
+                ExportNodes.SettleModels(top);
+                Check(top.Settings.Models == null && high.Settings.Models == null, "своих списков у строк с подзадачами нет");
+                Check(ExportNodes.ModelsOf(high).Count == 5 && ExportNodes.ModelsOf(top).Count == 5, "из подзадач, без повторов");
                 s1.Settings.Models.Add(new ExportModel { Path = "RSN://srv/AQ/0000_01_01_S1_VK01_01_M3.rvt", Year = 2026 });
-                Check(ExportNodes.PushModelsUp(s1) == 1 && top.Settings.Models.Count == 8 && top.Settings.Models.Last().Year == 2026,
-                      "новая модель подзадачи — в задачу (у «Высокой» своих нет — мимо)");
-                Check(ExportNodes.PushModelsUp(s1) == 0, "повтор — мимо");
-                high.Settings.Models = new List<ExportModel>();
-                Check(ExportNodes.PushModelsUp(s1) == 4 && high.Settings.Models.Count == 4, "у строки выше со своим списком — тоже");
+                Check(ExportNodes.ModelsOf(top).Count == 6 && ExportNodes.ModelsOf(top).Any(m => m.Year == 2026), "новая модель подзадачи — сразу у задачи");
+                // снята у задачи — только если снята у всех подзадач
+                s1.Settings.Models[0].Off = true;
+                Check(!ExportNodes.ModelsOf(top).First(m => m.Path == s1.Settings.Models[0].Path).Off, "у «Средней» включена — у задачи включена");
+                mid.Settings.Models[0].Off = true;
+                Check(ExportNodes.ModelsOf(top).First(m => m.Path == s1.Settings.Models[0].Path).Off && !s2.Settings.Models[0].Off,
+                      "снята везде — снята у задачи; списки подзадач не тронуты");
+                Check(ExportNodes.LeafWith(top, s2.Settings.Models[0].Path) == s2 && ExportNodes.LeafWith(top, "нет") == top, "чья модель");
+                // первая подзадача забирает модели строки, следующие — пустые; последняя удалена — модели остаются строке
+                var nurly = roots[1];
+                var a = ExportNodes.AddSubtask(nurly, new ExportTask { Name = "А" });
+                Check(nurly.Settings.Models == null && a.Settings.Models.Count == 2 && ExportNodes.ModelsOf(nurly).Count == 2, "первая — с моделями строки");
+                var b = ExportNodes.AddSubtask(nurly, new ExportTask { Name = "Б" });
+                Check(b.Settings.Models.Count == 0 && ExportNodes.ModelsOf(nurly).Count == 2, "вторая — пустая");
+                ExportNodes.RemoveRow(a);
+                Check(nurly.Settings.Models == null && ExportNodes.ModelsOf(nurly).Count == 0, "осталась пустая — у строки пусто");
+                b.Settings.Models.AddRange(Models("S3", "KJ"));
+                ExportNodes.RemoveRow(b);
+                Check(nurly.Children.Count == 0 && nurly.Settings.Models.Count == 1 && ExportNodes.ModelsOf(nurly).Count == 1, "последняя — модели строке");
+                // прежние файлы: подзадача без своего списка брала его сверху — получает копию; у строки с подзадачами — убран
+                var legacy = ExportTask.NewTop("Старая");
+                legacy.Settings.Models.AddRange(Models("S1", "KJ", "AR"));
+                var kid = legacy.Add(new ExportTask { Name = "Под" });
+                Check(kid.Settings.Models == null && ExportNodes.ModelsOf(legacy).Count == 2, "до приведения — сверху");
+                ExportNodes.SettleModels(legacy);
+                Check(kid.Settings.Models.Count == 2 && legacy.Settings.Models == null && ExportNodes.ModelsOf(legacy).Count == 2, "приведено, ничего не потеряно");
+                ExportNodes.SettleModels(legacy);
+                Check(kid.Settings.Models.Count == 2, "повтор ничего не меняет");
                 var info = RevitServers.ParseModelInfo(@"{""Path"":""a\\b.rvt"",""DateCreated"":""\/Date(1788420371177)\/"",""DateModified"":""\/Date(1788766343000)\/"",""LastModifiedBy"":""Dulat-KJ-Shymkent"",""ModelSize"":1}");
                 Check(info.DateModified.ToUniversalTime() == new DateTime(2026, 9, 7, 7, 32, 23, DateTimeKind.Utc) && info.LastModifiedBy == "Dulat-KJ-Shymkent",
                       "дата из ответа службы: " + info.DateModified.ToUniversalTime().ToString("u"));
@@ -692,11 +723,11 @@ namespace RASv2.Tests
                 var roots = Sample(out var high, out var mid);
                 var notes = new List<string>();
                 var jobs = NwcRunPlan.Build(roots[0], common, 2026, notes);
-                // S1 (3) + S2 (2) из подзадач; S1 КЖ и АР «Средней» — те же NWC; S10 и Генплан есть только у задачи
-                Check(jobs.Count == 7, "NWC: " + jobs.Count);
+                // S1 (3) + S2 (2) из подзадач; S1 КЖ и АР «Средней» — те же NWC; своих моделей у задачи нет (12.11.2026)
+                Check(jobs.Count == 5, "NWC: " + jobs.Count);
                 Check(jobs.Count(j => j.Rows.Count == 2) == 2 && jobs.Where(j => j.Rows.Count == 2).All(j => j.Rows.Contains("Средняя критичность")),
                       "одна NWC — для двух строк");
-                Check(notes.Count == 2 && notes.All(n => n.Contains("ни у одной подзадачи")), "модели только у задачи: " + string.Join(" | ", notes));
+                Check(notes.Count == 0, "без несостыковок: " + string.Join(" | ", notes));
                 var s1kj = jobs.First(j => j.ModelName == "0000_01_01_S1_KJ01_01_M3");
                 Check(s1kj.NwcPath == @"\\srv\2025_Арман Кала 7 очередь\S01\NWC\0000_01_01_S1_KJ01_01_M3.nwc", s1kj.NwcPath);
                 Check(s1kj.View == "3D_Navisworks" && s1kj.Skip == null, "вид из общих");
@@ -848,8 +879,9 @@ namespace RASv2.Tests
                 var roots = Sample(out var high, out var mid);
                 var rows = ExportNodes.Rows(roots, new HashSet<ExportTask>());
                 RowColumns C(int i) => ExportNodes.Columns(rows[i]);
-                Check(C(0).Subtasks == "2" && C(0).Models == "7" && C(0).ModelsFrom == null && C(0).Tests == "—" && C(0).Nwf == "—", "задача");
-                Check(C(1).Subtasks == "2" && C(1).ModelsFrom == "ArmanQala" && C(1).Tests == "КЖ-АР.xml" && C(1).TestsFrom == null, "критичность: модели от задачи");
+                Check(C(0).Subtasks == "2" && C(0).Models == "5" && C(0).ModelsFrom == null && C(0).Tests == "—" && C(0).Nwf == "—", "задача");
+                Check(C(1).Subtasks == "2" && C(1).Models == "5" && C(1).ModelsFrom == null && C(1).Tests == "КЖ-АР.xml" && C(1).TestsFrom == null,
+                      "критичность: модели из подзадач");
                 Check(C(2).Subtasks == "—" && C(2).Models == "3" && C(2).ModelsFrom == null && C(2).TestsFrom == "Высокая критичность" && C(2).Nwf == "S1_ВК.nwf",
                       "подзадача: свои модели, проверки от «Высокой»: " + C(2).TestsFrom);
 

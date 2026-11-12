@@ -504,7 +504,7 @@ namespace RASv2.ClashAnalysis.UI
                 if (t.Parent != null)
                 {
                     var root = ExportNodes.Root(t);
-                    t.Parent.Remove(t);
+                    ExportNodes.RemoveRow(t);
                     if (!touched.Contains(root)) touched.Add(root);
                     continue;
                 }

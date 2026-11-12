@@ -212,8 +212,9 @@ namespace RASv2.ClashAnalysis.UI
             TaskName.Text = task.Name;
             DataContext = this;
 
-            _modelsOwn = _parent == null || s.Models != null;
-            if (_modelsOwn) _models.AddRange(Copies(s.Models ?? ExportNodes.ModelsOf(task)).Select(m => new ModelRow(common, m)));
+            // модели — свои у строки без подзадач; у строки с подзадачами — из подзадач, только смотреть (12.11.2026)
+            _modelsOwn = task.Children.Count == 0;
+            if (_modelsOwn) _models.AddRange(Copies(ExportNodes.ModelsOf(task) ?? new List<ExportModel>()).Select(m => new ModelRow(common, m)));
             _testsOwn = _parent == null || s.TestsFiles != null;
             TestsList.ItemsSource = _tests;
             FillTests(_testsOwn ? s.TestsFiles ?? ExportNodes.TestsOf(task) : ExportNodes.TestsOf(_parent));
@@ -336,9 +337,9 @@ namespace RASv2.ClashAnalysis.UI
         private static IEnumerable<ExportModel> Copies(IEnumerable<ExportModel> models) =>
             models.Select(m => m.Clone());
 
-        // ── модели: свои или от уровня выше ──
+        // ── модели: свои или из подзадач ──
 
-        private List<ExportModel> EffectiveModels() => _modelsOwn ? _models.Select(m => m.Model).ToList() : ExportNodes.ModelsOf(_parent);
+        private List<ExportModel> EffectiveModels() => _modelsOwn ? _models.Select(m => m.Model).ToList() : ExportNodes.ModelsOf(_task);
 
         private IEnumerable<ExportTask> Ancestors()
         {
@@ -348,9 +349,8 @@ namespace RASv2.ClashAnalysis.UI
         private void ShowModels()
         {
             AddModels.Visibility = _modelsOwn ? Visibility.Visible : Visibility.Collapsed;
-            ModelsFrom.Text = _modelsOwn ? "" : Source(x => x.Models);
-            ModelsLink.Content = _modelsOwn ? "Вернуть " + Source(x => x.Models) : "Изменить";
-            ModelsLink.Visibility = _parent == null ? Visibility.Collapsed : Visibility.Visible;
+            // у строки с подзадачами — «из подзадач»: правятся там; «Изменить» / «Вернуть» больше нет (12.11.2026)
+            ModelsFrom.Text = _modelsOwn ? "" : "из подзадач — правятся в них";
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ModelsEditVisibility)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ModelsOwn)));
             Regroup();
@@ -363,23 +363,15 @@ namespace RASv2.ClashAnalysis.UI
             Regroup();
         }
 
-        // «Изменить» — свои, начиная с моделей уровня выше (лишние — убрать); «Вернуть» — снова от уровня выше
-        private void ModelsLink_Click(object sender, RoutedEventArgs e)
-        {
-            _modelsOwn = !_modelsOwn;
-            _models.Clear();
-            if (_modelsOwn) _models.AddRange(Copies(ExportNodes.ModelsOf(_parent)).Select(m => new ModelRow(_common, m)));
-            ShowModels();
-        }
-
-        /// <summary>Модели — таблицей, по выбранному столбцу (по умолчанию — по имени); от уровня выше — только смотреть.</summary>
+        /// <summary>Модели — таблицей, по выбранному столбцу (по умолчанию — по имени); из подзадач — только смотреть.</summary>
         private void Regroup()
         {
-            var rows = _modelsOwn ? _models : Copies(ExportNodes.ModelsOf(_parent)).Select(m => new ModelRow(_common, m)).ToList();
+            var rows = _modelsOwn ? _models : Copies(ExportNodes.ModelsOf(_task)).Select(m => new ModelRow(_common, m)).ToList();
             var rvt = _parent == null && _task.Settings.Rvt == null ? _common.Rvt : ExportNodes.RvtOptionsOf(_task, _common);
             foreach (var r in rows)
             {
-                r.NwcFile = ExportNodes.NwcPath(_task, r.Model, _common);
+                // из подзадач — NWC там, где её выгружает подзадача
+                r.NwcFile = ExportNodes.NwcPath(_modelsOwn ? _task : ExportNodes.LeafWith(_task, r.Model.Path), r.Model, _common);
                 r.RvtName = ExportNodes.RvtNameOf(r.Model, rvt);
             }
             var sorted = Sorted(rows);
@@ -543,7 +535,7 @@ namespace RASv2.ClashAnalysis.UI
             ModelsRemove.Content = "Убрать выбранные (" + n + ")";
             ModelsRemove.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
             // строка над таблицей — только когда в ней что-то есть: «от «…»» и «Изменить» у подзадачи или «Убрать выбранные»
-            ModelsHeadRow.Visibility = _parent != null || n > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ModelsHeadRow.Visibility = !_modelsOwn || n > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void ModelsList_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateRemove();

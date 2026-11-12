@@ -180,6 +180,8 @@ namespace RASv2.ClashAnalysis.Logic
             var top = new ExportTask { Name = UniqueName(file.Name, taken), Settings = file.Node?.Clone() ?? FromLegacy(file) };
             Fill(top.Settings, NodeSettings.Top());
             foreach (var t in file.Tasks ?? new List<TaskFile>()) top.Add(ToTask(t, top.Children.Select(c => c.Name)));
+            // модели — только у строк без подзадач (12.11.2026): прежние файлы приводятся при чтении
+            ExportNodes.SettleModels(top);
             return top;
         }
 

@@ -370,8 +370,8 @@ namespace RASv2.ClashAnalysis.UI
         {
             var top = ExportNodes.Root(_selected);
             _pending = null;
-            // модели подзадач — и в задачу (разработчик, 03.11.2026: «модели из подзадач передаются в задачу»)
-            foreach (var t in _selected.Self()) ExportNodes.PushModelsUp(t);
+            // модели задачи с подзадачами — из подзадач (12.11.2026): своего списка у неё нет, переносить нечего
+            ExportNodes.SettleModels(top);
             SaveTop(top);
             if (!_roots.SelectMany(r => r.Self()).Contains(_selected)) _selected = null;
         }
@@ -381,7 +381,7 @@ namespace RASv2.ClashAnalysis.UI
         {
             if (_pending == null) return;
             var parent = _pending.Parent;
-            if (parent != null) parent.Remove(_pending);
+            if (parent != null) ExportNodes.RemoveRow(_pending);
             else _roots.Remove(_pending);
             if (_selected == _pending) _selected = parent;
             _pending = null;
@@ -438,12 +438,12 @@ namespace RASv2.ClashAnalysis.UI
 
         private int NextOrder() => _roots.Count == 0 ? 1 : _roots.Max(r => r.StoreOrder) + 1;
 
-        // новая подзадача — всё от строки выше
+        // новая подзадача — всё от строки выше; модели: первая забирает модели строки, следующие — пустые (12.11.2026)
         private void AddSub_Click(object sender, RoutedEventArgs e)
         {
             var parent = RowOf(sender).Item;
             if (!Leave()) return;
-            var sub = parent.Add(new ExportTask { Name = "" });
+            var sub = ExportNodes.AddSubtask(parent, new ExportTask { Name = "" });
             _collapsed.Remove(parent);
             Open(sub);
         }
@@ -579,7 +579,7 @@ namespace RASv2.ClashAnalysis.UI
             if (task.Parent != null)
             {
                 var parent = task.Parent;
-                parent.Remove(task);
+                ExportNodes.RemoveRow(task);
                 SaveTop(ExportNodes.Root(parent));
             }
             else

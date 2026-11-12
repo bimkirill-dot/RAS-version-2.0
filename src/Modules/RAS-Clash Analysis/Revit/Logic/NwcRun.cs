@@ -58,8 +58,8 @@ namespace RASv2.ClashAnalysis.Logic
 
     /// <summary>
     /// Что выгружать при «Запустить» у строки (DECISIONS.md модуля, «Выгрузка NWC — первая версия»): модели строк без подзадач этой
-    /// ветки, у каждой — её папка, вид, параметры; одна NWC — один раз (по пути файла). Модели строк с подзадачами, которых нет ни
-    /// у одной строки ниже, — тоже, по настройкам своей строки. Несостыковки — в notes (в журнал и в окно перед запуском).
+    /// ветки, у каждой — её папка, вид, параметры; одна NWC — один раз (по пути файла). У строк с подзадачами своих моделей нет — они из
+    /// подзадач (12.11.2026). Несостыковки — в notes (в журнал и в окно перед запуском).
     /// </summary>
     public static class NwcRunPlan
     {
@@ -71,22 +71,13 @@ namespace RASv2.ClashAnalysis.Logic
             var when = runDate ?? DateTime.Now;
             var jobs = new List<NwcJob>();
             var byPath = new Dictionary<string, NwcJob>(StringComparer.OrdinalIgnoreCase);
-            // снятые галочкой подзадачи (07.11.2026) — не делаются; их модели не выгружает и строка выше (модели подзадач у неё — копией)
-            var rows = start.Active().ToList();
-            var leaves = rows.Where(r => r.Children.Count == 0).ToList();
-            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var off in start.Self().Except(rows).Where(r => r.Children.Count == 0))
-                foreach (var m in ExportNodes.ModelsOf(off) ?? new List<ExportModel>())
-                    if (!string.IsNullOrWhiteSpace(m.Path)) used.Add(m.Path);
-            foreach (var row in leaves.Concat(rows.Where(r => r.Children.Count > 0)))
+            // снятые галочкой подзадачи (07.11.2026) — не делаются; модели — только у строк без подзадач (12.11.2026)
+            var leaves = start.Active().Where(r => r.Children.Count == 0).ToList();
+            foreach (var row in leaves)
             {
-                var leaf = row.Children.Count == 0;
                 foreach (var model in ExportNodes.ModelsOf(row) ?? new List<ExportModel>())
                 {
                     if (string.IsNullOrWhiteSpace(model.Path)) continue;
-                    // у строки с подзадачами — только модели, не нужные ни одной строке ниже (их выгрузят подзадачи)
-                    if (!leaf && used.Contains(model.Path)) continue;
-                    used.Add(model.Path);
                     var export = ExportNodes.ExportOf(row, common);
                     // свои «Настройки RVT» строки (или уровня выше) — в параметры этой модели
                     var rvtOwner = ExportNodes.OwnerOf(row, s => s.Rvt);
@@ -129,8 +120,6 @@ namespace RASv2.ClashAnalysis.Logic
                             notes.Add($"«{ExportNodes.FileName(job.NwcPath)}»: у строк «{same.Rows[0]}» и «{row.Name}» разные вид или «Настройки NWC Exporter» — выгружается по «{same.Rows[0]}».");
                         continue;
                     }
-                    if (!leaf)
-                        notes.Add($"Модель «{job.ModelName}» есть у «{row.Name}», но ни у одной подзадачи — выгружается по настройкам «{row.Name}».");
                     job.Rows.Add(row.Name);
                     job.Off = row.Settings.NoNwc;
                     job.Skip = SkipReason(model, revitYear, installed);

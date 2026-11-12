@@ -298,7 +298,65 @@ namespace RASv2.ClashAnalysis.Logic
             return owner != null ? field(owner.Settings) : field(Defaults);
         }
 
-        public static List<ExportModel> ModelsOf(ExportTask task) => Get(task, s => s.Models);
+        /// <summary>
+        /// Модели строки. У строки с подзадачами своих нет — все модели её подзадач (любой глубины), без повторов по пути
+        /// (разработчик, 12.11.2026: «если у задачи есть подзадачи, то у задачи как будто нет своих моделей — список полностью
+        /// формируется из списка моделей её подзадач»); модель снята у неё, только если снята у всех. У строки без подзадач — свои.
+        /// </summary>
+        public static List<ExportModel> ModelsOf(ExportTask task)
+        {
+            if (task.Children.Count == 0) return Get(task, s => s.Models);
+            var all = new List<ExportModel>();
+            foreach (var leaf in task.Self().Where(t => t.Children.Count == 0))
+                foreach (var m in Get(leaf, s => s.Models) ?? new List<ExportModel>())
+                {
+                    if (m == null || string.IsNullOrWhiteSpace(m.Path)) continue;
+                    var had = all.FirstOrDefault(x => string.Equals(x.Path, m.Path, StringComparison.OrdinalIgnoreCase));
+                    if (had == null) all.Add(m.Clone());
+                    else if (!m.Off) had.Off = false;
+                }
+            return all;
+        }
+
+        /// <summary>Строка без подзадач под task (или сама task), у которой есть модель с этим путём; нет — task.</summary>
+        public static ExportTask LeafWith(ExportTask task, string path) =>
+            task.Self().Where(t => t.Children.Count == 0).FirstOrDefault(t =>
+                (ModelsOf(t) ?? new List<ExportModel>()).Any(m => string.Equals(m.Path, path, StringComparison.OrdinalIgnoreCase))) ?? task;
+
+        /// <summary>
+        /// Модели — только у строк без подзадач (12.11.2026): строка без подзадач без своего списка (так было — «от уровня выше»)
+        /// получает копию того, что брала сверху; у строк с подзадачами свой список убирается — он из подзадач. Повтор ничего не меняет.
+        /// </summary>
+        public static void SettleModels(ExportTask root)
+        {
+            var rows = root.Self().ToList();
+            foreach (var leaf in rows.Where(t => t.Children.Count == 0 && t.Settings.Models == null))
+                leaf.Settings.Models = (Get(leaf, s => s.Models) ?? new List<ExportModel>()).Select(m => m.Clone()).ToList();
+            foreach (var t in rows.Where(t => t.Children.Count > 0)) t.Settings.Models = null;
+        }
+
+        /// <summary>
+        /// Новая подзадача: первая забирает модели строки — иначе они пропали бы из задачи (её список теперь из подзадач); следующие —
+        /// пустые (12.11.2026).
+        /// </summary>
+        public static ExportTask AddSubtask(ExportTask parent, ExportTask sub)
+        {
+            var first = parent.Children.Count == 0;
+            sub.Settings.Models = first ? (ModelsOf(parent) ?? new List<ExportModel>()).Select(m => m.Clone()).ToList() : new List<ExportModel>();
+            parent.Add(sub);
+            if (first) parent.Settings.Models = null;
+            return sub;
+        }
+
+        /// <summary>Убрать подзадачу; была последней — её модели остаются строке выше: у той снова свой список (12.11.2026).</summary>
+        public static void RemoveRow(ExportTask row)
+        {
+            var parent = row.Parent;
+            if (parent == null) return;
+            var keep = parent.Children.Count == 1 ? ModelsOf(parent) : null;
+            parent.Remove(row);
+            if (keep != null) parent.Settings.Models = keep;
+        }
         public static List<string> TestsOf(ExportTask task) => Get(task, s => s.TestsFiles);
         public static List<HideSet> HideSetsOf(ExportTask task) => Get(task, s => s.HideSets);
         /// <summary>Отбор моделей по дате изменения: свой или уровня выше; нигде — нет (выгружать все).</summary>
@@ -407,7 +465,7 @@ namespace RASv2.ClashAnalysis.Logic
             {
                 Subtasks = task.Children.Count > 0 ? task.Children.Count.ToString() : none,
                 Models = models.Count.ToString(),
-                ModelsFrom = InheritedFrom(task, s => s.Models),
+                ModelsFrom = task.Children.Count > 0 ? null : InheritedFrom(task, s => s.Models),
                 Tests = tests.Count > 0 ? string.Join(", ", tests.Select(FileName)) : none,
                 TestsFrom = tests.Count > 0 ? InheritedFrom(task, s => s.TestsFiles) : null,
                 Nwf = MakesNwf(task) ? NwfNameOf(task) + ".nwf" : none,
@@ -484,9 +542,7 @@ namespace RASv2.ClashAnalysis.Logic
             var parts = new List<string>();
             if (task.Children.Count > 0) parts.Add(task.Children.Count + " " + ExportTask.SubtasksWord(task.Children.Count));
             var models = ModelsOf(task);
-            var owner = OwnerOf(task, s => s.Models);
-            parts.Add(models.Count + " " + ExportTask.ModelsWord(models.Count) +
-                      (task.Parent == null || owner == task || owner == null ? "" : " от «" + owner.Name + "»"));
+            parts.Add(models.Count + " " + ExportTask.ModelsWord(models.Count));
             var tests = TestsOf(task);
             if (tests.Count > 0) parts.Add(string.Join(", ", tests.Select(FileName)));
             if (MakesNwf(task)) parts.Add(NwfNameOf(task) + ".nwf");
@@ -589,29 +645,6 @@ namespace RASv2.ClashAnalysis.Logic
                     models.Any(x => string.Equals(x.Path, m.Path, StringComparison.OrdinalIgnoreCase))) continue;
                 models.Add(m.Clone());
                 added++;
-            }
-            return added;
-        }
-
-        /// <summary>
-        /// Свои модели строки — и в списки уровней выше (разработчик, 03.11.2026: «модели из подзадач передаются в задачу»): у
-        /// каждой строки выше со своим списком — чего в нём нет. Сколько добавлено.
-        /// </summary>
-        public static int PushModelsUp(ExportTask task)
-        {
-            var own = task.Settings.Models;
-            if (own == null) return 0;
-            var added = 0;
-            for (var up = task.Parent; up != null; up = up.Parent)
-            {
-                var list = up.Settings.Models;
-                if (list == null) continue;
-                foreach (var m in own)
-                    if (!list.Any(x => string.Equals(x.Path, m.Path, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        list.Add(m.Clone());
-                        added++;
-                    }
             }
             return added;
         }
@@ -742,6 +775,8 @@ namespace RASv2.ClashAnalysis.Logic
         /// </summary>
         public static string CheckNwcNames(ExportTask task, ExportSettings common)
         {
+            // у строки с подзадачами модели — из подзадач, их имена проверяются там (12.11.2026)
+            if (task.Children.Count > 0) return null;
             var models = ModelsOf(task);
             foreach (var m in models)
             {
