@@ -273,6 +273,17 @@ namespace RASv2.BlockMirrorRotation
                 foreach (var r in report.Rows) journal.AppendLine($"  {r.View} | {r.Element} | {r.Problem}");
                 if (report.RowsDropped > 0) journal.AppendLine($"  … и ещё {report.RowsDropped} строк — не показаны");
                 var path = Save(journal);
+                if (path != null && report.Debug.Count > 0)
+                {
+                    try
+                    {
+                        File.WriteAllLines(Path.ChangeExtension(path, null) + " — разбор.txt", report.Debug, Encoding.UTF8);
+                    }
+                    catch (Exception ex)
+                    {
+                        _context.Log.Error("Отразить блок: разбор не записан", ex);
+                    }
+                }
                 _context.Log.Info("Отразить блок: оформление восстановлено (" + doc.Title + "), журнал — " + path);
                 var window = new ResultWindow(report, path, (view, element) =>
                 {

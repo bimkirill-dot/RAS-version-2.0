@@ -23,6 +23,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         public int Views, ViewsFailed, Viewports, Datums, Tags, Spots, SpotsKept, Dimensions, DimensionsMoved, DimensionsChanged, DimensionsRebuilt, Texts, Others, Renamed;
         public List<ReportRow> Rows = new List<ReportRow>();
         public List<string> Notes = new List<string>();
+        /// <summary>Разбор по каждому размеру и отметке — отдельным файлом рядом с журналом (13.11.2026: «ничего не изменилось»).</summary>
+        public List<string> Debug = new List<string>();
         public const int MaxRows = 3000;
         public int RowsDropped;
 
@@ -338,21 +340,80 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
             if (_doc.GetElement(s.Id) != null)
             {
-                try
+                var why = DeleteOld(view, old, s.Id);
+                _report.Debug.Add($"отметка | {view.Name} | {RevitCompat.Value(s.Id)} → {RevitCompat.Value(created.Id)} | {s.Value} | " +
+                                  $"ссылка на {RefInfo(reference)} | закреплена {old?.Pinned} | группа {Id(old?.GroupId)} | вид {Id(old?.OwnerViewId)} " +
+                                  $"(этот {RevitCompat.Value(view.Id)}) | {why ?? "прежняя удалена"}");
+                if (why == "скрыта")
                 {
-                    _doc.Delete(s.Id);
+                    _report.Add(view, s.Id, name, "прежнюю не удалить — скрыта на виде, поставлена новая");
                 }
-                catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                else if (why != null)
                 {
-                    // прежнюю не удалить — новую убрать, чтобы не было двух одинаковых (первый запуск: 1519 дублей)
+                    // ни удалить, ни скрыть — новую убрать, чтобы не было двух одинаковых (первый запуск: 1519 дублей)
                     _doc.Delete(created.Id);
                     _report.SpotsKept++;
-                    _report.Add(view, s.Id, name, "прежнюю не удалить (" + ex.Message + ") — оставлена прежняя");
+                    _report.Add(view, s.Id, name, "прежнюю не удалить и не скрыть (" + why + ") — оставлена прежняя");
                     return;
                 }
             }
             _report.Spots++;
         }
+
+        /// <summary>
+        /// Прежнюю отметку — убрать: удалить; закреплена — открепить и удалить; не удаляется — скрыть на виде
+        /// (13.11.2026: 1519 отметок «ElementId cannot be deleted», на листах оставались неотражённые).
+        /// </summary>
+        /// <returns>null — удалена, «скрыта», иначе — почему не вышло.</returns>
+        private string DeleteOld(View view, SpotDimension old, ElementId id)
+        {
+            string first;
+            try
+            {
+                _doc.Delete(id);
+                return null;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                first = ex.Message.Split('\n')[0].Trim();
+            }
+            if (old != null && old.Pinned)
+            {
+                try
+                {
+                    old.Pinned = false;
+                    _doc.Delete(id);
+                    return null;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // ниже — скрыть
+                }
+            }
+            try
+            {
+                var element = _doc.GetElement(id);
+                if (element != null && element.CanBeHidden(view))
+                {
+                    view.HideElements(new List<ElementId> { id });
+                    return "скрыта";
+                }
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                return first + "; скрыть — " + ex.Message.Split('\n')[0].Trim();
+            }
+            return first + "; скрыть нельзя";
+        }
+
+        private string RefInfo(Reference r)
+        {
+            if (r == null) return "—";
+            var e = _doc.GetElement(r.ElementId);
+            return $"{RevitCompat.Value(r.ElementId)} {e?.Category?.Name ?? e?.GetType().Name ?? "?"} ({r.ElementReferenceType})";
+        }
+
+        private static string Id(ElementId id) => id == null || id == ElementId.InvalidElementId ? "—" : RevitCompat.Value(id).ToString();
 
         private static string ValueOf(SpotDimension spot)
         {
@@ -441,17 +502,33 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// </summary>
         private void Place(View view, Dimension dim, DimensionState s)
         {
-            if (s.Origin == null || !(dim.Curve is Line line)) return;
+            var head = $"размер | {view.Name} | {RevitCompat.Value(dim.Id)} | {Mm(s.Values)} | ";
+            if (s.Origin == null || !(dim.Curve is Line line))
+            {
+                _report.Debug.Add(head + (s.Origin == null ? "начало не запомнено" : "линия не прямая: " + dim.Curve?.GetType().Name));
+                return;
+            }
             var delta = Map(s.Origin) - dim.Origin;
             var along = line.Direction;
             var shift = delta - along * delta.DotProduct(along);
             var normal = view.ViewDirection;
             shift -= normal * shift.DotProduct(normal);
+            // на листе, мм: куда ушло начало от отражённого, сдвиг поперёк линии
+            var scale = Math.Max(1, view.Scale);
+            _report.Debug.Add(head + $"было {P(s.Origin)} → должно {P(Map(s.Origin))}, стало {P(dim.Origin)}; вдоль {D(along)}, вид {D(normal)}, " +
+                              $"вправо {D(view.RightDirection)}; разница {delta.GetLength() * 304.8 / scale:0.#} мм листа, поперёк {shift.GetLength() * 304.8 / scale:0.#}");
             // меньше 0,2 мм на листе — на месте
-            if (shift.GetLength() < 0.2 / 304.8 * Math.Max(1, view.Scale)) return;
+            if (shift.GetLength() < 0.2 / 304.8 * scale) return;
             ElementTransformUtils.MoveElement(_doc, dim.Id, shift);
             _report.DimensionsMoved++;
+            _report.Debug.Add(head + $"сдвинут, теперь {P(dim.Origin)}");
         }
+
+        private static string P(XYZ p) => p == null ? "—" :
+            string.Format(CultureInfo.InvariantCulture, "({0:0.#}; {1:0.#}; {2:0.#})", p.X * 304.8, p.Y * 304.8, p.Z * 304.8);
+
+        private static string D(XYZ v) => v == null ? "—" :
+            string.Format(CultureInfo.InvariantCulture, "({0:0.###}; {1:0.###}; {2:0.###})", v.X, v.Y, v.Z);
 
         /// <summary>Значения размера — те же, что до отражения (порядок цепочки отражение переворачивает); иначе — строка итога.</summary>
         private void CheckValues(View view, Dimension dim, DimensionState s)
