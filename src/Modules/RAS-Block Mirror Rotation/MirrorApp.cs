@@ -127,7 +127,7 @@ namespace RASv2.BlockMirrorRotation
                 {
                     progress.Close();
                 }
-                // снимки листов до отражения — модель ещё не тронута
+                // снимки листов до отражения — модель ещё не тронута; до и после — отдельными галочками (13.11.2026: эталон «до» один)
                 List<ElementId> shotSheets = null;
                 string shotsDir = null, shotsLine = null;
                 if (window.ShotsFilterText != null)
@@ -135,7 +135,9 @@ namespace RASv2.BlockMirrorRotation
                     var sheets = SheetShots.Sheets(doc, window.ShotsFilterText);
                     shotSheets = sheets.Select(s => s.Id).ToList();
                     shotsDir = Path.Combine(_context.LocalDataDir, "Снимки", DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss"));
-                    shotsLine = Shots(app, doc, shotSheets, Path.Combine(shotsDir, "до"), "Снимки листов до отражения");
+                    if (window.ShotsBeforeOn)
+                        shotsLine = Shots(app, doc, shotSheets, Path.Combine(shotsDir, "до"), "Снимки листов до отражения");
+                    if (!window.ShotsAfterOn) shotSheets = null;
                 }
                 var journal = new StringBuilder();
                 journal.AppendLine($"Отразить блок — {doc.Title}, {DateTime.Now:dd.MM.yyyy HH:mm}, {Environment.UserName}, Revit {_context.RevitYear}, сборка {_context.BuildId}");

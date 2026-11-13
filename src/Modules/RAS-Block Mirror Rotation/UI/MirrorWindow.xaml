@@ -15,10 +15,11 @@
             <TextBlock TextWrapping="Wrap"
                        Text="Переименовать оси: вертикальные — цифрами слева направо, горизонтальные — буквами снизу вверх" />
         </CheckBox>
-        <!-- снимки листов до и после — для разбора с разработчиком, пока отражение дорабатывается (12.11.2026) -->
-        <CheckBox x:Name="Shots" Margin="0,10,0,0" Checked="Shots_Changed" Unchecked="Shots_Changed">
-            <TextBlock TextWrapping="Wrap" Text="Снимки листов до и после — для разбора (PNG, папкой; дольше на время выгрузки)" />
-        </CheckBox>
+        <!-- снимки листов до и после — для разбора с разработчиком, пока отражение дорабатывается (12.11.2026);
+             до и после — отдельно (13.11.2026: «эталон один — до отражения не каждый раз») -->
+        <TextBlock Text="Снимки листов для разбора (PNG, папкой; дольше на время выгрузки):" Margin="0,10,0,0" />
+        <CheckBox x:Name="ShotsBefore" Content="Делать до отражения" Margin="24,6,0,0" Checked="Shots_Changed" Unchecked="Shots_Changed" />
+        <CheckBox x:Name="ShotsAfter" Content="Делать после отражения" Margin="24,6,0,0" Checked="Shots_Changed" Unchecked="Shots_Changed" />
         <DockPanel x:Name="ShotsFilterRow" Margin="24,6,0,0" IsEnabled="False">
             <TextBlock Text="Только листы, где в номере или имени есть:" VerticalAlignment="Center" Margin="0,0,8,0"
                        Foreground="{DynamicResource Muted}" />
