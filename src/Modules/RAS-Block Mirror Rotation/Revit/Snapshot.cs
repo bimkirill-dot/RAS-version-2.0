@@ -81,6 +81,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         // видовой экран на листе и точка-якорь: где в модели (Anchor) и где на листе (AnchorOnSheet) — чтобы вернуть вид на место
         public ElementId ViewportId;
         public XYZ Anchor, AnchorOnSheet;
+        // направления вида до отражения: «как на листе» — точка оформления там же относительно якоря (13.11.2026)
+        public XYZ Right, Up;
         public List<DatumState> Datums = new List<DatumState>();
         public List<TagState> Tags = new List<TagState>();
         public List<SpotState> Spots = new List<SpotState>();
@@ -189,7 +191,7 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         private static ViewState CaptureView(Document doc, View view, List<string> skipped)
         {
-            var v = new ViewState { Id = view.Id, Name = view.Name, Scale = Math.Max(1, view.Scale) };
+            var v = new ViewState { Id = view.Id, Name = view.Name, Scale = Math.Max(1, view.Scale), Right = view.RightDirection, Up = view.UpDirection };
             // уровни — только на разрезах, фасадах и узлах: на планах их линий нет
             var withLevels = view.ViewType == ViewType.Section || view.ViewType == ViewType.Elevation || view.ViewType == ViewType.Detail;
             var datums = new FilteredElementCollector(doc, view.Id).OfClass(typeof(Grid)).Cast<DatumPlane>().ToList();

@@ -77,6 +77,21 @@ namespace RASv2.BlockMirrorRotation.Revit
             return new XYZ(x, y, p.Z);
         }
 
+        /// <summary>
+        /// Точка оформления «как на листе» (разработчик, 13.11.2026: «везде как на листе» — цифровые оси и цепочки на плане Фм-1
+        /// ушли наверх): там же относительно якоря вида, что до отражения, в направлениях вида до и после; глубина — отражённая.
+        /// Якорь после отражения встаёт на прежнее место листа — точка тоже. Якоря нет — просто отражённая.
+        /// </summary>
+        private XYZ Keep(View view, ViewState v, XYZ p)
+        {
+            if (p == null) return null;
+            if (v.Anchor == null || v.Right == null || v.Up == null) return Map(p);
+            var a = Map(v.Anchor);
+            var d = p - v.Anchor;
+            var depth = (Map(p) - a).DotProduct(view.ViewDirection);
+            return a + view.RightDirection * d.DotProduct(v.Right) + view.UpDirection * d.DotProduct(v.Up) + view.ViewDirection * depth;
+        }
+
         private XYZ MapVector(XYZ v)
         {
             if (v == null) return null;
@@ -103,13 +118,16 @@ namespace RASv2.BlockMirrorRotation.Revit
                 t.Start();
                 try
                 {
-                    One(view, state.ViewportId, "видовой экран", () => Viewport(view, state));
-                    foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, d));
+                    foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, state, d));
                     foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(tag));
                     foreach (var text in state.Texts) One(view, text.Id, null, () => Text(view, text));
                     foreach (var spot in state.Spots) One(view, spot.Id, null, () => Spot(view, spot));
-                    foreach (var dim in state.Dimensions) One(view, dim.Id, null, () => Dimension(view, dim));
+                    foreach (var dim in state.Dimensions) One(view, dim.Id, null, () => Dimension(view, state, dim));
                     foreach (var other in state.Others) Other(view, state, other);
+                    // вид на листе — последним: кружки и размеры меняют габариты вида, и Revit сдвигает видовой экран
+                    // (13.11.2026: план Фм-1 на листе 5 ушёл за рамку — вид ставился первым, потом оси и размеры)
+                    _doc.Regenerate();
+                    One(view, state.ViewportId, "видовой экран", () => Viewport(view, state));
                 }
                 catch (Exception ex)
                 {
@@ -152,11 +170,21 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// </summary>
         private void Viewport(View view, ViewState s)
         {
-            if (s.ViewportId == null || s.Anchor == null || s.AnchorOnSheet == null) return;
+            var head = $"вид на листе | {view.Name} | обрезка {view.CropBoxActive} | ";
+            if (s.ViewportId == null || s.Anchor == null || s.AnchorOnSheet == null)
+            {
+                _report.Debug.Add(head + "место на листе не запомнено");
+                return;
+            }
             if (!(_doc.GetElement(s.ViewportId) is Viewport vp)) return;
             var now = Snapshot.OnSheet(view, vp, Map(s.Anchor));
-            if (now == null) return;
+            if (now == null)
+            {
+                _report.Debug.Add(head + "точку на листе не найти (нет преобразований вида)");
+                return;
+            }
             var shift = new XYZ(s.AnchorOnSheet.X - now.X, s.AnchorOnSheet.Y - now.Y, 0);
+            _report.Debug.Add(head + $"якорь {P(s.Anchor)} → {P(Map(s.Anchor))}; на листе было {P(s.AnchorOnSheet)}, стало {P(now)}; сдвиг {shift.GetLength() * 304.8:0.#} мм");
             // меньше 0,1 мм — на месте
             if (shift.GetLength() < 0.1 / 304.8) return;
             vp.SetBoxCenter(vp.GetBoxCenter() + shift);
@@ -165,7 +193,7 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         // ── оси и уровни ──
 
-        private void Datum(View view, DatumState d)
+        private void Datum(View view, ViewState state, DatumState d)
         {
             var datum = _doc.GetElement(d.Id) as DatumPlane;
             if (datum == null)
@@ -177,9 +205,10 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (current == null || !current.IsBound) return;
             var q0 = current.GetEndPoint(0);
             var q1 = current.GetEndPoint(1);
-            var a = Map(d.End0);
-            var b = Map(d.End1);
-            // какой новый конец — бывший конец 0: тот, что ближе к его отражённой точке
+            // концы — как на листе: кружок остаётся с той же стороны листа (разработчик, 13.11.2026: «везде как на листе»)
+            var a = Keep(view, state, d.End0);
+            var b = Keep(view, state, d.End1);
+            // какой новый конец — бывший конец 0: тот, что ближе к его точке на листе
             var swap = a.DistanceTo(q1) + b.DistanceTo(q0) < a.DistanceTo(q0) + b.DistanceTo(q1);
             var t0 = swap ? b : a;
             var t1 = swap ? a : b;
@@ -202,9 +231,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (type1 == DatumExtentType.Model && datum.GetDatumExtentTypeInView(DatumEnds.End1, view) != DatumExtentType.Model)
                 datum.SetDatumExtentType(DatumEnds.End1, view, DatumExtentType.Model);
 
-            // кружок — на том же конце оси, что до отражения: ось отражается целиком (разработчик, 13.11.2026: «плагин поправляет
-            // кружки, но не зеркалит ось» — правило «кружки с тех же сторон листа» на сечении 3-3 СЖм-8 увело кружок к свободному
-            // концу стены)
+            // кружок — на той стороне листа, где был (13.11.2026, после плана Фм-1: «везде как на листе»; до того днём — «кружок
+            // на своём конце, ось отражается целиком»)
             Bubble(datum, view, DatumEnds.End0, swap ? d.Bubble1 : d.Bubble0);
             Bubble(datum, view, DatumEnds.End1, swap ? d.Bubble0 : d.Bubble1);
             _report.Datums++;
@@ -429,7 +457,7 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         // ── размеры: сломанные — заново ──
 
-        private void Dimension(View view, DimensionState s)
+        private void Dimension(View view, ViewState state, DimensionState s)
         {
             var dim = _doc.GetElement(s.Id) as Dimension;
             var name = "размер " + RevitCompat.Value(s.Id);
@@ -439,7 +467,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             else if (HasZero(dim)) why = "нулевые сегменты";
             if (why == null)
             {
-                Place(view, dim, s);
+                Place(view, state, dim, s);
                 CheckValues(view, dim, s);
                 _report.Dimensions++;
                 return;
@@ -467,7 +495,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Add(view, s.Id, name, why + " — не восстановлен: элементов, к которым он был привязан, почти не осталось");
                 return;
             }
-            var origin = Map(s.Origin);
+            var origin = Keep(view, state, s.Origin);
             var direction = MapVector(s.Direction).Normalize();
             var line = Line.CreateBound(origin - direction, origin + direction);
             var type = _doc.GetElement(s.TypeId) as DimensionType;
@@ -497,10 +525,10 @@ namespace RASv2.BlockMirrorRotation.Revit
         }
 
         /// <summary>
-        /// Размерная линия — на отражённое место. «Отразить проект» оставляет часть размерных линий там, где они были на листе
-        /// (первый запуск 12.11.2026: «250» на сечении 3-3 СЖм-8 оказался по другую сторону стены): сдвиг поперёк линии.
+        /// Размерная линия — как на листе: с той же стороны чертежа, что до отражения (разработчик, 13.11.2026: «везде как на
+        /// листе» — цепочки плана Фм-1 ушли наверх); сдвиг только поперёк линии.
         /// </summary>
-        private void Place(View view, Dimension dim, DimensionState s)
+        private void Place(View view, ViewState state, Dimension dim, DimensionState s)
         {
             var head = $"размер | {view.Name} | {RevitCompat.Value(dim.Id)} | {Mm(s.Values)} | ";
             if (s.Origin == null || !(dim.Curve is Line line))
@@ -508,14 +536,15 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Debug.Add(head + (s.Origin == null ? "начало не запомнено" : "линия не прямая: " + dim.Curve?.GetType().Name));
                 return;
             }
-            var delta = Map(s.Origin) - dim.Origin;
+            var target = Keep(view, state, s.Origin);
+            var delta = target - dim.Origin;
             var along = line.Direction;
             var shift = delta - along * delta.DotProduct(along);
             var normal = view.ViewDirection;
             shift -= normal * shift.DotProduct(normal);
             // на листе, мм: куда ушло начало от отражённого, сдвиг поперёк линии
             var scale = Math.Max(1, view.Scale);
-            _report.Debug.Add(head + $"было {P(s.Origin)} → должно {P(Map(s.Origin))}, стало {P(dim.Origin)}; вдоль {D(along)}, вид {D(normal)}, " +
+            _report.Debug.Add(head + $"было {P(s.Origin)} → должно {P(target)}, стало {P(dim.Origin)}; вдоль {D(along)}, вид {D(normal)}, " +
                               $"вправо {D(view.RightDirection)}; разница {delta.GetLength() * 304.8 / scale:0.#} мм листа, поперёк {shift.GetLength() * 304.8 / scale:0.#}");
             // меньше 0,2 мм на листе — на месте
             if (shift.GetLength() < 0.2 / 304.8 * scale) return;
