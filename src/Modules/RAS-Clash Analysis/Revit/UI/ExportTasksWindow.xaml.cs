@@ -221,7 +221,7 @@ namespace RASv2.ClashAnalysis.UI
             Height = System.Math.Max(MinHeight, desk.Height * 0.85);
             Refresh();
             // закрыть окно с несохранёнными правками — спросить (идёт выгрузка — окно хода поверх, сюда не закрыть)
-            Closing += (s, e) => e.Cancel = !Leave();
+            Closing += (s, e) => e.Cancel = !MayCloseRun() || !Leave();
         }
 
         private void ShowBanner(string text)
