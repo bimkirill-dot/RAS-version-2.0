@@ -46,6 +46,32 @@ namespace RASv2.ClashAnalysis.Export
         public static RunOutcome Run(Window owner, IRunView view, UIApplication ui, IList<ExportTask> tasks, ExportSettings common, int year,
             ICollection<string> only, Action<List<NwcProgress>, string> planned)
         {
+            var s = Begin(owner, ui, tasks, common, year, only, planned, false);
+            if (s == null) return null;
+            try
+            {
+                s.Send();
+                s.Local(view);
+                // свои закончены — ждать фоновые
+                while (!s.Tick(view)) view.Pump(1000);
+                s.After(view);
+            }
+            catch (Exception ex)
+            {
+                s.Broke(ex, view);
+            }
+            return s.Close();
+        }
+
+        /// <summary>
+        /// План, вопросы, журнал, шапка — в вызове от Revit; дальше — Session: Send, Local (свои модели — здесь же), Tick (ход фоновых),
+        /// After (готовые NWC, копии, NWF — без Revit API), Close. background — все модели фоновому Revit, и своей версии тоже
+        /// (разработчик, 13.11.2026: галочка «Запускать задачи в фоновом Revit»): этот Revit и список задач свободны.
+        /// </summary>
+        /// <returns>null — не начато (причина показана).</returns>
+        public static Session Begin(Window owner, UIApplication ui, IList<ExportTask> tasks, ExportSettings common, int year,
+            ICollection<string> only, Action<List<NwcProgress>, string> planned, bool background)
+        {
             const string title = "Выгрузка NWC";
             if (ui == null)
             {
@@ -134,19 +160,19 @@ namespace RASv2.ClashAnalysis.Export
             }
             var outcome = new RunOutcome { Journal = journalPath, Started = DateTime.Now };
             outcome.Notes.AddRange(notes);
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            using (journal)
+            try
             {
                 var runTitle = string.Join(" + ", tasks.Select(NwcExporter.Title)) + (only != null ? " — повтор ошибок" : "");
                 var exporter = new NwcExporter(ui, journal, year, common.ParallelCopies);
                 var items = jobs.Select(j => new NwcProgress { Job = j }).ToList();
 
                 // модели другой версии Revit — фоновому Revit их версии (разработчик, 05.11.2026: «пусть плагин запускает Revit 2023»):
-                // Revit Server — по версии хранилища, файл — по версии самого файла; свои — здесь
+                // Revit Server — по версии хранилища, файл — по версии самого файла; свои — здесь, а в фоновом запуске — тоже фоновому
                 var byYear = items.Where(p => p.Job.Skip == null && p.Job.CopyOf == null && p.Job.Ready == null)
                     .GroupBy(p => NwcWorkers.RunYear(p.Job.Model, FileYear(p.Job.Model), year)).ToList();
-                var local = byYear.Where(g => g.Key == year).SelectMany(g => g).ToList();
-                var others = byYear.Where(g => g.Key != year).ToList();
+                var local = background ? new List<NwcProgress>() : byYear.Where(g => g.Key == year).SelectMany(g => g).ToList();
+                var others = background ? byYear : byYear.Where(g => g.Key != year).ToList();
+                if (background) journal.Line($"Запуск в фоновом Revit (галочка в настройках этого компьютера): все модели — фоновым Revit, этот Revit {year} свободен");
                 foreach (var g in others.Where(g => !File.Exists(NwcRemote.RevitExe(g.Key))))
                     foreach (var p in g)
                         p.Job.Skip = $"модель Revit {g.Key} — на этом компьютере нет Revit {g.Key}";
@@ -168,69 +194,120 @@ namespace RASv2.ClashAnalysis.Export
                 var nwfItems = NwfStage.Items(nwfPlans);
                 outcome.Items.AddRange(items.Concat(nwfItems));
                 planned?.Invoke(outcome.Items, journalPath);
+                return new Session
+                {
+                    Journal = journal, JournalPath = journalPath, Outcome = outcome, Exporter = exporter, Items = items, Here = local,
+                    Others = others, NwfPlans = nwfPlans, NwfItems = nwfItems, NwfOf = nwfOf, Tasks = tasks, RunTitle = runTitle,
+                    Common = common,
+                };
+            }
+            catch (Exception)
+            {
+                journal.Dispose();
+                throw;
+            }
+        }
 
-                var remoteJournals = new List<string>();
-                try
+        /// <summary>Запуск после плана: что отдано фоновым Revit, что осталось сделать, итог. Методы — в порядке вызова.</summary>
+        internal sealed class Session
+        {
+            internal ExportJournal Journal;
+            internal string JournalPath;
+            internal RunOutcome Outcome;
+            internal NwcExporter Exporter;
+            internal List<NwcProgress> Items, Here, NwfItems;
+            internal List<IGrouping<int, NwcProgress>> Others;
+            internal List<NwfPlan> NwfPlans;
+            internal Dictionary<NwfPlan, ExportTask> NwfOf;
+            internal IList<ExportTask> Tasks;
+            internal string RunTitle;
+            internal ExportSettings Common;
+            private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+            private List<NwcRemote> _remotes = new List<NwcRemote>();
+            private readonly List<string> _remoteJournals = new List<string>();
+
+            /// <summary>Модели других версий (в фоновом запуске — все) — фоновым Revit.</summary>
+            public void Send()
+            {
+                _remotes = Others.Select(g =>
                 {
-                    var remotes = others.Select(g =>
-                    {
-                        var path = Path.ChangeExtension(journalPath, null) + $" — Revit {g.Key}.log";
-                        remoteJournals.Add(path);
-                        return NwcRemote.Send(g.Key, g.ToList(), runTitle, path, common.ParallelCopies, journal);
-                    }).Where(r => r != null).ToList();
-                    void Poll()
-                    {
-                        foreach (var r in remotes) r.Poll(view.Changed);
-                    }
-                    bool Cancelled()
-                    {
-                        if (view.Cancelled) remotes.ForEach(r => r.Cancel());
-                        return view.Cancelled;
-                    }
-                    // свои — здесь; ход фоновых — между шагами своих
-                    var mine = items.Where(p => p.Job.Skip != null || local.Contains(p)).ToList();
-                    exporter.Run(mine, p =>
-                    {
-                        Poll();
-                        view.Changed(p);
-                    }, Cancelled);
-                    // свои закончены — ждать фоновые
-                    while (remotes.Any(r => !r.Finished))
-                    {
-                        Cancelled();
-                        Poll();
-                        view.Pump(1000);
-                    }
-                    // NWC готовы (свои и фоновых) — копии для других задач, затем NWF; остановили — NWF не собираются
-                    NwcReady.Run(items, tasks, journal, view.Changed, view.Cancelled);
-                    NwcCopies.Run(items, journal, view.Changed, view.Cancelled);
-                    if (view.Cancelled) NwfStage.Stopped(nwfItems, view.Changed);
-                    else NwfStage.Run(nwfPlans, nwfItems, journal, view.Changed, () => view.Cancelled, view.Pump);
-                    foreach (var t in tasks)
-                        RememberTests(t, nwfPlans.Select((n, i) => (n, nwfItems[i])).Where(x => nwfOf[x.n] == t).ToList(), journal);
-                }
-                catch (Exception ex)
+                    var path = Path.ChangeExtension(JournalPath, null) + $" — Revit {g.Key}.log";
+                    _remoteJournals.Add(path);
+                    return NwcRemote.Send(g.Key, g.ToList(), RunTitle, path, Common.ParallelCopies, Journal);
+                }).Where(r => r != null).ToList();
+            }
+
+            /// <summary>Свои модели — здесь (Revit API); ход фоновых — между шагами своих. Пропуски — тоже здесь: строки окна.</summary>
+            public void Local(IRunView view)
+            {
+                var mine = Items.Where(p => p.Job.Skip != null || Here.Contains(p)).ToList();
+                if (mine.Count == 0) return;
+                Exporter.Run(mine, p =>
                 {
-                    // ошибка сквозь окно уронила бы Revit: то, что не кончилось, — ошибкой, причина — в журнал и ras.log
-                    RASv2.Core.Log.Write("ClashAnalysis", "Выгрузка NWC: запуск оборвался", ex);
-                    journal.Error("запуск оборвался: " + ex.Message, ex);
-                    foreach (var p in outcome.Items.Where(p => p.State == NwcState.Waiting || p.State == NwcState.Working))
-                    {
-                        p.State = NwcState.Failed;
-                        p.Note = "запуск оборвался: " + ex.Message;
-                        view.Changed(p);
-                    }
-                }
-                outcome.Elapsed = clock.Elapsed;
-                // копия журнала — в папку каждой задачи запуска
-                foreach (var folder in tasks.Select(t => ExportNodes.FolderOf(ExportNodes.Root(t))).Distinct(StringComparer.OrdinalIgnoreCase))
+                    Poll(view);
+                    view.Changed(p);
+                }, () => Cancelled(view));
+            }
+
+            /// <summary>Ход фоновых — в строки; «Отмена» — им. true — все фоновые закончили.</summary>
+            public bool Tick(IRunView view)
+            {
+                Cancelled(view);
+                Poll(view);
+                return _remotes.All(r => r.Finished);
+            }
+
+            /// <summary>NWC готовы (свои и фоновых) — копии для других задач, затем NWF; остановили — NWF не собираются. Без Revit API.</summary>
+            public void After(IRunView view)
+            {
+                NwcReady.Run(Items, Tasks, Journal, view.Changed, view.Cancelled);
+                NwcCopies.Run(Items, Journal, view.Changed, view.Cancelled);
+                if (view.Cancelled) NwfStage.Stopped(NwfItems, view.Changed);
+                else NwfStage.Run(NwfPlans, NwfItems, Journal, view.Changed, () => view.Cancelled, view.Pump);
+                foreach (var t in Tasks)
+                    RememberTests(t, NwfPlans.Select((n, i) => (n, NwfItems[i])).Where(x => NwfOf[x.n] == t).ToList(), Journal);
+            }
+
+            /// <summary>Ошибка сквозь окно уронила бы Revit: то, что не кончилось, — ошибкой, причина — в журнал и ras.log.</summary>
+            public void Broke(Exception ex, IRunView view)
+            {
+                RASv2.Core.Log.Write("ClashAnalysis", "Выгрузка NWC: запуск оборвался", ex);
+                Journal.Error("запуск оборвался: " + ex.Message, ex);
+                _remotes.ForEach(r => r.Cancel());
+                foreach (var p in Outcome.Items.Where(p => p.State == NwcState.Waiting || p.State == NwcState.Working))
                 {
-                    var shared = ShareJournal(journal, folder);
-                    if (shared != null && outcome.Journal == journalPath) outcome.Journal = shared;
-                    foreach (var path in remoteJournals.Where(File.Exists)) ShareFile(journal, path, folder);
+                    p.State = NwcState.Failed;
+                    p.Note = "запуск оборвался: " + ex.Message;
+                    view.Changed(p);
                 }
             }
-            return outcome;
+
+            /// <summary>Время, копия журнала — в папку каждой задачи запуска; журнал закрыт.</summary>
+            public RunOutcome Close()
+            {
+                Outcome.Elapsed = _clock.Elapsed;
+                using (Journal)
+                {
+                    foreach (var folder in Tasks.Select(t => ExportNodes.FolderOf(ExportNodes.Root(t))).Distinct(StringComparer.OrdinalIgnoreCase))
+                    {
+                        var shared = ShareJournal(Journal, folder);
+                        if (shared != null && Outcome.Journal == JournalPath) Outcome.Journal = shared;
+                        foreach (var path in _remoteJournals.Where(File.Exists)) ShareFile(Journal, path, folder);
+                    }
+                }
+                return Outcome;
+            }
+
+            private void Poll(IRunView view)
+            {
+                foreach (var r in _remotes) r.Poll(view.Changed);
+            }
+
+            private bool Cancelled(IRunView view)
+            {
+                if (view.Cancelled) _remotes.ForEach(r => r.Cancel());
+                return view.Cancelled;
+            }
         }
 
         /// <summary>

@@ -124,6 +124,28 @@ namespace RASv2.ClashAnalysis.UI
             Finished();
         }
 
+        /// <summary>Фоновый запуск: план готов, работа — в фоновом Revit; ход — Changed, часы — Tick, конец — Done.</summary>
+        public void Started()
+        {
+            _started = true;
+            _running = true;
+            _clock.Start();
+            Sub.Text = "Выгрузка идёт в фоновом Revit: этот Revit и список задач свободны. Журнал пишется сразу — " + _journal;
+            Header();
+        }
+
+        public void Tick() => Header();
+
+        public void Done()
+        {
+            _running = false;
+            _clock.Stop();
+            Finished();
+        }
+
+        /// <summary>Окно — нарисовать до плана (фоновый запуск: план — в вызове от Revit, сразу после).</summary>
+        public void Paint() => Dispatcher.Invoke(DispatcherPriority.Background, new Action(() => { }));
+
         /// <summary>Строка изменилась — показать и дать окну перерисоваться (и принять «Отмену»).</summary>
         public void Changed(NwcProgress p)
         {

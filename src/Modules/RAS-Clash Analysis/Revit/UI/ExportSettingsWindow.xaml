@@ -190,6 +190,22 @@
                 </ItemsControl>
                 <Button Content="Добавить отдел" HorizontalAlignment="Left" Margin="320,0,0,0" Click="AddDepartment_Click" />
 
+                <!-- запуск в фоновом Revit — своя у компьютера (разработчик, 13.11.2026: «поставить задачу на исполнение и при этом
+                     пойти создавать дальше задачи»; «галочка в шестерёнке, в разделе „Общее“») -->
+                <DockPanel Style="{StaticResource HeadBar}" Margin="0,22,0,2">
+                    <TextBlock Style="{StaticResource Head}" Text="Запуск задач" />
+                </DockPanel>
+                <Border Style="{StaticResource OptionRow}">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="320" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource OptionName}" Text="Запускать задачи в фоновом Revit" />
+                        <CheckBox Grid.Column="1" x:Name="InBackground" Checked="Any_Changed" Unchecked="Any_Changed"
+                                  ToolTip="Выгрузка — во втором, свёрнутом Revit; этот Revit и список задач свободны. Только для этого компьютера" />
+                    </Grid>
+                </Border>
+                <TextBlock Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="320,6,0,0"
+                           Text="Выгрузка идёт во втором, свёрнутом Revit: этот Revit и список задач свободны, новые запуски встают в очередь. Фоновый Revit открывается около минуты и, пока работает, занимает ещё столько же памяти. Только для этого компьютера." />
+
                 <!-- копии моделей Revit Server наперёд, пока Revit выгружает текущую (разработчик, 04.11.2026: «по умолчанию 4»);
                      под ним — зачем и что лучше не менять (разработчик, 07.11.2026) -->
                 <DockPanel Style="{StaticResource HeadBar}" Margin="0,22,0,2">

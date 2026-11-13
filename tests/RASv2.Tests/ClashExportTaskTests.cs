@@ -741,6 +741,25 @@ namespace RASv2.Tests
                     try { Directory.Delete(dir, true); } catch (IOException) { }
                 }
             });
+            yield return Case("«Запускать задачи в фоновом Revit»: своя у компьютера, по умолчанию выключена (13.11.2026)", () =>
+            {
+                var dir = Path.Combine(Path.GetTempPath(), "RASv2.Tests", "bg-" + Guid.NewGuid().ToString("N"));
+                var file = Path.Combine(dir, "Фоновый Revit.txt");
+                try
+                {
+                    Check(!ExportBackground.Load(file), "файла нет — выключена");
+                    ExportBackground.Save(true, file);
+                    Check(ExportBackground.Load(file), "включена — записана и прочитана");
+                    File.WriteAllText(file, "что-то");
+                    Check(!ExportBackground.Load(file), "непонятное в файле — выключена");
+                    ExportBackground.Save(false, file);
+                    Check(!File.Exists(file) && !ExportBackground.Load(file), "выключена — файл убран");
+                }
+                finally
+                {
+                    try { Directory.Delete(dir, true); } catch (IOException) { }
+                }
+            });
             yield return Case("выгрузка NWC: план — модели строк без подзадач, одна NWC один раз, модели задачи без подзадач, несостыковки", () =>
             {
                 var roots = Sample(out var high, out var mid);

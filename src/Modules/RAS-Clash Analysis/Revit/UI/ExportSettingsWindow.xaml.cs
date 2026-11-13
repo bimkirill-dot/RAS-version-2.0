@@ -50,6 +50,8 @@ namespace RASv2.ClashAnalysis.UI
             FillAll(settings);
             // временная папка — из файла этого компьютера, не из общих настроек (12.11.2026)
             TempFolder.Text = _tempLoaded = ExportTemp.Load();
+            // «Запускать задачи в фоновом Revit» — тоже этого компьютера (13.11.2026)
+            InBackground.IsChecked = _backgroundLoaded = ExportBackground.Load();
             Nav.SelectedIndex = 0;
             _ready = true;
             UpdateExample();
@@ -61,6 +63,7 @@ namespace RASv2.ClashAnalysis.UI
         // временная папка: показана ли в окне (в окне параметров задачи — нет) и какой была при открытии
         private bool _withTemp = true;
         private readonly string _tempLoaded;
+        private readonly bool _backgroundLoaded;
 
         /// <summary>
         /// Параметры выгрузки задачи (панель строки → «Настройки NWC Exporter» → «Изменить»; разработчик, 03.11.2026: «то же, что
@@ -119,7 +122,7 @@ namespace RASv2.ClashAnalysis.UI
             TrimAfter.Text, BlockMasks.Text, DateFormat.SelectedIndex, ParallelCopies.Text,
             string.Join(";", _departments.Select(d => d.Department)), Picked(_fields), Picked(_statuses), GroupMode.SelectedIndex,
             FilteredOnly.IsChecked, RvtAudit.IsChecked, RvtWorksets.SelectedIndex, RvtOverwrite.IsChecked, RvtTrimAfter.Text,
-            ResaveCompact.IsChecked, ResaveAudit.IsChecked, ResaveBackup.Text, TempFolder.Text);
+            ResaveCompact.IsChecked, ResaveAudit.IsChecked, ResaveBackup.Text, TempFolder.Text, InBackground.IsChecked);
 
         private static string Picked(ObservableCollection<Pick> picks) => string.Join(";", picks.Where(p => p.On).Select(p => p.Name));
 
@@ -239,6 +242,19 @@ namespace RASv2.ClashAnalysis.UI
                 {
                     RASv2.Core.Log.Write("ClashAnalysis", "Задачи выгрузки: временная папка не записана", ex);
                     ShowError("Временная папка не записана: " + ex.Message);
+                    return;
+                }
+            }
+            if (_withTemp && (InBackground.IsChecked == true) != _backgroundLoaded)
+            {
+                try
+                {
+                    ExportBackground.Save(InBackground.IsChecked == true);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    RASv2.Core.Log.Write("ClashAnalysis", "Задачи выгрузки: «Запускать задачи в фоновом Revit» не записано", ex);
+                    ShowError("«Запускать задачи в фоновом Revit» не записано: " + ex.Message);
                     return;
                 }
             }

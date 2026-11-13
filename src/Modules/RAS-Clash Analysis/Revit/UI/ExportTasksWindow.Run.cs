@@ -188,10 +188,21 @@ namespace RASv2.ClashAnalysis.UI
 
         // выгрузка поставлена в Revit и ещё не началась — второй ▷ не ставит вторую
         private bool _starting;
+        // фоновый запуск идёт (галочка «Запускать задачи в фоновом Revit»); новые — в очередь, по одному
+        private NwcRunner.Session _session;
+        private readonly List<RunRequest> _queue = new List<RunRequest>();
 
         /// <summary>Выгрузка — в Revit: окно немодальное, Revit API — внешним событием, когда Revit свободен (InRevit).</summary>
         private void Start(RunRequest request)
         {
+            if (_session != null)
+            {
+                // тот же запуск уже ждёт — второй раз не ставить
+                if (!_queue.Any(q => q.Tasks.SequenceEqual(request.Tasks) && q.Only == null && request.Only == null)) _queue.Add(request);
+                ShowBanner("В очереди: " + string.Join(", ", _queue.Select(q => "«" + RunTitle(q) + "»")) +
+                           " — запустится после текущей выгрузки.");
+                return;
+            }
             if (InRevit == null)
             {
                 RunOne(request);
@@ -232,11 +243,19 @@ namespace RASv2.ClashAnalysis.UI
             });
         }
 
+        private static string RunTitle(RunRequest request) =>
+            (request.Tasks.Count == 1 ? request.Task.Name : "Вместе: " + string.Join(", ", request.Tasks.Select(t => t.Name))) +
+            (request.Only != null ? " — повтор ошибок" : "");
+
         private void RunOne(RunRequest request)
         {
+            if (ExportBackground.Load())
+            {
+                RunBackground(request);
+                return;
+            }
             RunOutcome outcome = null;
-            var title = (request.Tasks.Count == 1 ? request.Task.Name : "Вместе: " + string.Join(", ", request.Tasks.Select(t => t.Name))) +
-                        (request.Only != null ? " — повтор ошибок" : "");
+            var title = RunTitle(request);
             try
             {
                 _runWindow = new ExportRunWindow(title, w =>
@@ -277,6 +296,183 @@ namespace RASv2.ClashAnalysis.UI
             _runItems = new List<NwcProgress>();
             // итог — в значки, «Запуск», «Время»
             Refresh();
+        }
+
+        // ── фоновый запуск (разработчик, 13.11.2026: «поставить задачу на исполнение и при этом пойти создавать дальше задачи») ──
+
+        /// <summary>
+        /// План и вопросы — здесь, в вызове от Revit; модели — фоновому Revit; дальше Revit свободен: ход — по таймеру, готовые NWC,
+        /// копии и NWF — в фоновом потоке, итог — в строки. Список задач не выключается; новые запуски — в очередь.
+        /// </summary>
+        private void RunBackground(RunRequest request)
+        {
+            var title = RunTitle(request);
+            NwcRunner.Session session = null;
+            try
+            {
+                _runWindow = new ExportRunWindow(title, null) { Owner = this };
+                _runWindow.Show();
+                _runWindow.Paint();
+                var window = _runWindow;
+                session = NwcRunner.Begin(window, Revit as Autodesk.Revit.UI.UIApplication, request.Tasks, Settings, RevitYear, request.Only,
+                    (items, journal) =>
+                    {
+                        window.SetItems(items, journal);
+                        StartLive(request, items);
+                    }, true);
+                if (session == null)
+                {
+                    // не начато (причина показана) — окно хода не нужно
+                    window.Close();
+                    _runWindow = null;
+                    Next();
+                    return;
+                }
+                _session = session;
+                window.Started();
+                session.Send();
+                // пропуски — строками окна (здесь же, в вызове от Revit)
+                session.Local(this);
+            }
+            catch (Exception ex)
+            {
+                RASv2.Core.Log.Write("ClashAnalysis", "Выгрузка: не запустилась — " + title, ex);
+                MessageBox.Show(this, "Выгрузка не запустилась: " + ex.Message + "\nПодробности — в журнале плагина.", Title,
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+                if (session == null)
+                {
+                    _runWindow?.Close();
+                    _runWindow = null;
+                    Next();
+                    return;
+                }
+                session.Broke(ex, this);
+                Complete(request, session);
+                return;
+            }
+            Follow(request, session);
+        }
+
+        /// <summary>Ход фоновых Revit — раз в секунду, вне вызова от Revit; закончили — готовые NWC, копии, NWF в фоновом потоке.</summary>
+        private void Follow(RunRequest request, NwcRunner.Session session)
+        {
+            var timer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(1) };
+            timer.Tick += (s, e) =>
+            {
+                bool finished;
+                try
+                {
+                    finished = session.Tick(this);
+                }
+                catch (Exception ex)
+                {
+                    timer.Stop();
+                    session.Broke(ex, this);
+                    Complete(request, session);
+                    return;
+                }
+                _runWindow?.Tick();
+                if (!finished) return;
+                timer.Stop();
+                var view = new ThreadView(this, Dispatcher);
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        session.After(view);
+                    }
+                    catch (Exception ex)
+                    {
+                        view.Error = ex;
+                    }
+                }).ContinueWith(t => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (view.Error != null) session.Broke(view.Error, this);
+                    Complete(request, session);
+                })));
+            };
+            timer.Start();
+        }
+
+        /// <summary>Фоновый запуск кончился: журнал, итог в строки и в файл задачи, окно хода — с итогом; дальше — очередь.</summary>
+        private void Complete(RunRequest request, NwcRunner.Session session)
+        {
+            RunOutcome outcome = null;
+            try
+            {
+                outcome = session.Close();
+            }
+            catch (Exception ex)
+            {
+                RASv2.Core.Log.Write("ClashAnalysis", "Выгрузка: итог не записан — " + RunTitle(request), ex);
+            }
+            _runWindow?.Done();
+            _runWindow = null;
+            _session = null;
+            try
+            {
+                if (outcome != null) Finish(request, outcome);
+            }
+            catch (Exception ex)
+            {
+                RASv2.Core.Log.Write("ClashAnalysis", "Выгрузка: итог в строки не записан — " + RunTitle(request), ex);
+            }
+            _live.Clear();
+            _runItems = new List<NwcProgress>();
+            Refresh();
+            Next();
+        }
+
+        /// <summary>Следующий из очереди; очередь пуста — убрать надпись о ней.</summary>
+        private void Next()
+        {
+            if (_queue.Count == 0)
+            {
+                if (Banner.Text.StartsWith("В очереди", StringComparison.Ordinal)) Banner.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var next = _queue[0];
+            _queue.RemoveAt(0);
+            if (_queue.Count == 0 && Banner.Text.StartsWith("В очереди", StringComparison.Ordinal)) Banner.Visibility = Visibility.Collapsed;
+            // строку, пока ждала, удалили — пропустить
+            var all = _roots.SelectMany(r => r.Self()).ToList();
+            next.Tasks = next.Tasks.Where(all.Contains).ToList();
+            if (next.Tasks.Count == 0)
+            {
+                Next();
+                return;
+            }
+            Start(next);
+        }
+
+        /// <summary>Фоновый запуск идёт — окно задач не закрывается (иначе итог некуда записать).</summary>
+        private bool MayCloseRun()
+        {
+            if (_session == null) return true;
+            MessageBox.Show(this, "Идёт выгрузка в фоновом Revit" + (_queue.Count > 0 ? $" (и {_queue.Count} в очереди)" : "") +
+                                  ". Окно задач закроется, когда она кончится; остановить — «Отмена» в окне хода.", Title,
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
+        }
+
+        /// <summary>Ход из фонового потока (готовые NWC, копии, NWF) — в окно через Dispatcher; ждать — просто ждать.</summary>
+        private sealed class ThreadView : IRunView
+        {
+            private readonly IRunView _ui;
+            private readonly Dispatcher _dispatcher;
+            public Exception Error;
+
+            public ThreadView(IRunView ui, Dispatcher dispatcher)
+            {
+                _ui = ui;
+                _dispatcher = dispatcher;
+            }
+
+            public void Changed(NwcProgress p) => _dispatcher.BeginInvoke(new Action(() => _ui.Changed(p)));
+
+            public void Pump(int milliseconds) => Thread.Sleep(milliseconds);
+
+            public bool Cancelled => _ui.Cancelled;
         }
 
         /// <summary>Что пойдёт в запуск — по строкам ветки: у каждой её NWC, NWF и RVT; строка запуска — с начала.</summary>
