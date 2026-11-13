@@ -20,7 +20,7 @@ namespace RASv2.BlockMirrorRotation.Revit
 
     internal sealed class Report
     {
-        public int Views, ViewsFailed, Datums, Tags, Spots, SpotsKept, Dimensions, DimensionsMoved, DimensionsChanged, DimensionsRebuilt, Texts, Others, Renamed;
+        public int Views, ViewsFailed, Viewports, Datums, Tags, Spots, SpotsKept, Dimensions, DimensionsMoved, DimensionsChanged, DimensionsRebuilt, Texts, Others, Renamed;
         public List<ReportRow> Rows = new List<ReportRow>();
         public List<string> Notes = new List<string>();
         public const int MaxRows = 3000;
@@ -101,6 +101,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 t.Start();
                 try
                 {
+                    One(view, state.ViewportId, "видовой экран", () => Viewport(view, state));
                     foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, d));
                     foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(tag));
                     foreach (var text in state.Texts) One(view, text.Id, null, () => Text(view, text));
@@ -138,6 +139,26 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var e = _doc.GetElement(id);
                 _report.Add(view, id, e != null ? Snapshot.Describe(e) : name ?? "элемент " + RevitCompat.Value(id), "не восстановлен — " + ex.Message);
             }
+        }
+
+        // ── вид на листе ──
+
+        /// <summary>
+        /// Вид — на прежнем месте листа: точка-якорь (середина рамки обрезки, без обрезки — середина осей) после отражения
+        /// там же на листе, что до (разработчик, 13.11.2026: «секция зеркалится и центры видовых экранов смещаются»). Чертёж
+        /// отражается на месте, а не уезжает.
+        /// </summary>
+        private void Viewport(View view, ViewState s)
+        {
+            if (s.ViewportId == null || s.Anchor == null || s.AnchorOnSheet == null) return;
+            if (!(_doc.GetElement(s.ViewportId) is Viewport vp)) return;
+            var now = Snapshot.OnSheet(view, vp, Map(s.Anchor));
+            if (now == null) return;
+            var shift = new XYZ(s.AnchorOnSheet.X - now.X, s.AnchorOnSheet.Y - now.Y, 0);
+            // меньше 0,1 мм — на месте
+            if (shift.GetLength() < 0.1 / 304.8) return;
+            vp.SetBoxCenter(vp.GetBoxCenter() + shift);
+            _report.Viewports++;
         }
 
         // ── оси и уровни ──
@@ -179,13 +200,11 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (type1 == DatumExtentType.Model && datum.GetDatumExtentTypeInView(DatumEnds.End1, view) != DatumExtentType.Model)
                 datum.SetDatumExtentType(DatumEnds.End1, view, DatumExtentType.Model);
 
-            // кружки — с тех же сторон листа; координаты вдоль оси вида — по нынешним концам
-            var now = datum.GetCurvesInView(DatumExtentType.ViewSpecific, view).First();
-            var axis = Snapshot.AxisAlong(now.GetEndPoint(1) - now.GetEndPoint(0), view.RightDirection, view.UpDirection);
-            BubbleSides.Choose(d.Bubble0, d.Bubble1, d.Along0, d.Along1,
-                               now.GetEndPoint(0).DotProduct(axis), now.GetEndPoint(1).DotProduct(axis), out var show0, out var show1);
-            Bubble(datum, view, DatumEnds.End0, show0);
-            Bubble(datum, view, DatumEnds.End1, show1);
+            // кружок — на том же конце оси, что до отражения: ось отражается целиком (разработчик, 13.11.2026: «плагин поправляет
+            // кружки, но не зеркалит ось» — правило «кружки с тех же сторон листа» на сечении 3-3 СЖм-8 увело кружок к свободному
+            // концу стены)
+            Bubble(datum, view, DatumEnds.End0, swap ? d.Bubble1 : d.Bubble0);
+            Bubble(datum, view, DatumEnds.End1, swap ? d.Bubble0 : d.Bubble1);
             _report.Datums++;
         }
 

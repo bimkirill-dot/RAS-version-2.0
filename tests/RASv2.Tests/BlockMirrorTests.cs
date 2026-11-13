@@ -123,24 +123,6 @@ namespace RASv2.Tests
                 Check(GridNaming.CompareLetters("Я", "АА") < 0 && GridNaming.CompareLetters("Б", "А") > 0 && GridNaming.CompareLetters("б", "Б") == 0, "порядок букв");
             });
 
-            yield return Case("кружок снизу: отражение верх ↔ низ переставило концы — кружок снова на нижнем", () =>
-            {
-                // было: конец 0 внизу (y = 0) с кружком, конец 1 вверху; после — конец 0 вверху
-                BubbleSides.Choose(true, false, 0, 30, 30, 0, out var b0, out var b1);
-                Check(!b0 && b1, "кружок не на нижнем конце");
-            });
-            yield return Case("кружок слева: концы на прежних сторонах — кружок там же", () =>
-            {
-                BubbleSides.Choose(false, true, 10, 0, 10, 0, out var b0, out var b1);
-                Check(!b0 && b1, "кружок переехал");
-            });
-            yield return Case("кружки на обоих концах или ни на одном — так же", () =>
-            {
-                BubbleSides.Choose(true, true, 0, 30, 30, 0, out var a0, out var a1);
-                BubbleSides.Choose(false, false, 0, 30, 30, 0, out var n0, out var n1);
-                Check(a0 && a1 && !n0 && !n1, "кружки поменялись");
-            });
-
             yield return Case("размер: нулевые сегменты убираются, остальные ссылки остаются", () =>
             {
                 var segments = new[] { 1.5, 0.0, 2.0, 0.0000001, 3.0 };

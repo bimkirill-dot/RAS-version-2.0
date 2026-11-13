@@ -262,7 +262,7 @@ namespace RASv2.BlockMirrorRotation
                 {
                     progress.Close();
                 }
-                journal.AppendLine($"Восстановлено: видов {report.Views} (не вышло {report.ViewsFailed}), осей и уровней {report.Datums}, марок {report.Tags}, " +
+                journal.AppendLine($"Восстановлено: видов {report.Views} (не вышло {report.ViewsFailed}), видов возвращено на место листа {report.Viewports}, осей и уровней {report.Datums}, марок {report.Tags}, " +
                                    $"отметок {report.Spots} (оставлено прежних {report.SpotsKept}), размеров целы {report.Dimensions} (линия переставлена {report.DimensionsMoved}, " +
                                    $"значения изменились {report.DimensionsChanged}), построено заново {report.DimensionsRebuilt}, текстов {report.Texts}, " +
                                    $"прочее на месте {report.Others}, осей переименовано {report.Renamed}; строк итога {report.Rows.Count + report.RowsDropped}");

@@ -14,7 +14,6 @@ namespace RASv2.BlockMirrorRotation.Revit
         public XYZ End0, End1;
         public DatumExtentType Type0, Type1;
         public bool Bubble0, Bubble1;
-        public double Along0, Along1;
     }
 
     internal sealed class TagState
@@ -79,6 +78,9 @@ namespace RASv2.BlockMirrorRotation.Revit
         public ElementId Id;
         public string Name;
         public int Scale;
+        // видовой экран на листе и точка-якорь: где в модели (Anchor) и где на листе (AnchorOnSheet) — чтобы вернуть вид на место
+        public ElementId ViewportId;
+        public XYZ Anchor, AnchorOnSheet;
         public List<DatumState> Datums = new List<DatumState>();
         public List<TagState> Tags = new List<TagState>();
         public List<SpotState> Spots = new List<SpotState>();
@@ -120,10 +122,14 @@ namespace RASv2.BlockMirrorRotation.Revit
         public static Snapshot Capture(Document doc, IList<View> views, Action<int> progress)
         {
             var s = new Snapshot();
+            var viewports = new Dictionary<ElementId, Viewport>();
+            foreach (var vp in new FilteredElementCollector(doc).OfClass(typeof(Viewport)).Cast<Viewport>()) viewports[vp.ViewId] = vp;
             for (var i = 0; i < views.Count; i++)
             {
                 progress?.Invoke(i);
-                s.Views.Add(CaptureView(doc, views[i], s.Skipped));
+                var v = CaptureView(doc, views[i], s.Skipped);
+                if (viewports.TryGetValue(views[i].Id, out var viewport)) Place(views[i], viewport, v, s.Skipped);
+                s.Views.Add(v);
             }
             s.ModelPoints = ModelPointsOf(doc);
             return s;
@@ -184,8 +190,6 @@ namespace RASv2.BlockMirrorRotation.Revit
         private static ViewState CaptureView(Document doc, View view, List<string> skipped)
         {
             var v = new ViewState { Id = view.Id, Name = view.Name, Scale = Math.Max(1, view.Scale) };
-            var right = view.RightDirection;
-            var up = view.UpDirection;
             // уровни — только на разрезах, фасадах и узлах: на планах их линий нет
             var withLevels = view.ViewType == ViewType.Section || view.ViewType == ViewType.Elevation || view.ViewType == ViewType.Detail;
             var datums = new FilteredElementCollector(doc, view.Id).OfClass(typeof(Grid)).Cast<DatumPlane>().ToList();
@@ -199,7 +203,6 @@ namespace RASv2.BlockMirrorRotation.Revit
                     if (curve == null || !curve.IsBound) continue;
                     var p0 = curve.GetEndPoint(0);
                     var p1 = curve.GetEndPoint(1);
-                    var axis = AxisAlong(p1 - p0, right, up);
                     v.Datums.Add(new DatumState
                     {
                         Id = datum.Id, Name = datum.Name, End0 = p0, End1 = p1,
@@ -207,7 +210,6 @@ namespace RASv2.BlockMirrorRotation.Revit
                         Type1 = datum.GetDatumExtentTypeInView(DatumEnds.End1, view),
                         Bubble0 = datum.IsBubbleVisibleInView(DatumEnds.End0, view),
                         Bubble1 = datum.IsBubbleVisibleInView(DatumEnds.End1, view),
-                        Along0 = p0.DotProduct(axis), Along1 = p1.DotProduct(axis),
                     });
                 }
                 catch (Autodesk.Revit.Exceptions.ApplicationException ex)
@@ -254,9 +256,45 @@ namespace RASv2.BlockMirrorRotation.Revit
             return v;
         }
 
-        /// <summary>Ось вида, вдоль которой идёт линия: вправо или вверх.</summary>
-        public static XYZ AxisAlong(XYZ direction, XYZ right, XYZ up) =>
-            Math.Abs(direction.DotProduct(right)) >= Math.Abs(direction.DotProduct(up)) ? right : up;
+        /// <summary>Видовой экран и точка-якорь вида: середина рамки обрезки, без обрезки — середина осей и уровней на виде.</summary>
+        private static void Place(View view, Viewport viewport, ViewState v, List<string> skipped)
+        {
+            try
+            {
+                XYZ anchor = null;
+                if (!view.CropBoxActive && v.Datums.Count > 0)
+                {
+                    var ends = v.Datums.SelectMany(d => new[] { d.End0, d.End1 }).ToList();
+                    anchor = new XYZ((ends.Min(p => p.X) + ends.Max(p => p.X)) / 2, (ends.Min(p => p.Y) + ends.Max(p => p.Y)) / 2,
+                                     (ends.Min(p => p.Z) + ends.Max(p => p.Z)) / 2);
+                }
+                if (anchor == null)
+                {
+                    var box = view.CropBox;
+                    if (box == null) return;
+                    anchor = box.Transform.OfPoint((box.Min + box.Max) / 2);
+                }
+                var onSheet = OnSheet(view, viewport, anchor);
+                if (onSheet == null) return;
+                v.ViewportId = viewport.Id;
+                v.Anchor = anchor;
+                v.AnchorOnSheet = onSheet;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                skipped.Add($"{view.Name}: место вида на листе не запомнено — {ex.Message}");
+            }
+        }
+
+        /// <summary>Точка модели на листе — через видовой экран; вид с разделённой обрезкой или без преобразований — null.</summary>
+        public static XYZ OnSheet(View view, Viewport viewport, XYZ point)
+        {
+            if (!viewport.HasViewportTransforms()) return null;
+            var transforms = view.GetModelToProjectionTransforms();
+            if (transforms.Count != 1) return null;
+            var projection = transforms[0].GetModelToProjectionTransform().OfPoint(point);
+            return viewport.GetProjectionToSheetTransform().OfPoint(projection);
+        }
 
         public static bool IsSpotElevation(SpotDimension spot) =>
             spot.Category != null && RevitCompat.Value(spot.Category.Id) == (long)BuiltInCategory.OST_SpotElevations;
