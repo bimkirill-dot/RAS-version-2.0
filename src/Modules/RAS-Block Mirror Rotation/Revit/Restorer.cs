@@ -20,7 +20,7 @@ namespace RASv2.BlockMirrorRotation.Revit
 
     internal sealed class Report
     {
-        public int Views, ViewsFailed, Datums, Tags, Spots, Dimensions, DimensionsRebuilt, Texts, Others, Renamed;
+        public int Views, ViewsFailed, Datums, Tags, Spots, SpotsKept, Dimensions, DimensionsMoved, DimensionsChanged, DimensionsRebuilt, Texts, Others, Renamed;
         public List<ReportRow> Rows = new List<ReportRow>();
         public List<string> Notes = new List<string>();
         public const int MaxRows = 3000;
@@ -248,19 +248,25 @@ namespace RASv2.BlockMirrorRotation.Revit
         private void Spot(View view, SpotState s)
         {
             var name = "высотная отметка " + RevitCompat.Value(s.Id);
-            if (s.Reference == null)
+            // ссылка — у нынешней отметки: Revit отразил её вместе с элементом. Запомненная до отражения может указать уже
+            // на другую грань (первый запуск 12.11.2026: +40,100 стала +39,900 — низ плиты вместо верха)
+            var old = _doc.GetElement(s.Id) as SpotDimension;
+            Reference reference = null;
+            if (old != null && old.References != null && old.References.Size > 0) reference = old.References.get_Item(0);
+            if (reference == null && s.Reference != null)
+            {
+                try
+                {
+                    reference = Reference.ParseFromStableRepresentation(_doc, s.Reference);
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // элемента нет — ниже строка итога
+                }
+            }
+            if (reference == null)
             {
                 _report.Add(view, s.Id, name, "не к чему привязать заново — оставлена как есть");
-                return;
-            }
-            Reference reference;
-            try
-            {
-                reference = Reference.ParseFromStableRepresentation(_doc, s.Reference);
-            }
-            catch (Autodesk.Revit.Exceptions.ApplicationException)
-            {
-                _report.Add(view, s.Id, name, "элемента, на котором стояла отметка, больше нет — оставлена как есть");
                 return;
             }
             var origin = Map(s.Origin);
@@ -302,8 +308,43 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // параметр не принимает прежнее значение у новой отметки (зависит от типа) — остаётся по типу
                 }
             }
-            if (_doc.GetElement(s.Id) != null) _doc.Delete(s.Id);
+            // новая показывает не то, что прежняя, — убрать новую, прежняя остаётся (Revit отразил её вместе с элементом)
+            var now = ValueOf(created);
+            if (s.Value != null && now != null && now != s.Value)
+            {
+                _doc.Delete(created.Id);
+                _report.SpotsKept++;
+                _report.Add(view, s.Id, name, "новая показала бы «" + now + "» вместо «" + s.Value + "» — оставлена прежняя");
+                return;
+            }
+            if (_doc.GetElement(s.Id) != null)
+            {
+                try
+                {
+                    _doc.Delete(s.Id);
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                {
+                    // прежнюю не удалить — новую убрать, чтобы не было двух одинаковых (первый запуск: 1519 дублей)
+                    _doc.Delete(created.Id);
+                    _report.SpotsKept++;
+                    _report.Add(view, s.Id, name, "прежнюю не удалить (" + ex.Message + ") — оставлена прежняя");
+                    return;
+                }
+            }
             _report.Spots++;
+        }
+
+        private static string ValueOf(SpotDimension spot)
+        {
+            try
+            {
+                return spot.ValueString;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                return null;
+            }
         }
 
         // ── размеры: сломанные — заново ──
@@ -318,6 +359,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             else if (HasZero(dim)) why = "нулевые сегменты";
             if (why == null)
             {
+                Place(view, dim, s);
+                CheckValues(view, dim, s);
                 _report.Dimensions++;
                 return;
             }
@@ -372,6 +415,43 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Add(view, created.Id, "размер " + RevitCompat.Value(created.Id),
                             "построен заново без " + lost + " ссылок: элементов больше нет");
         }
+
+        /// <summary>
+        /// Размерная линия — на отражённое место. «Отразить проект» оставляет часть размерных линий там, где они были на листе
+        /// (первый запуск 12.11.2026: «250» на сечении 3-3 СЖм-8 оказался по другую сторону стены): сдвиг поперёк линии.
+        /// </summary>
+        private void Place(View view, Dimension dim, DimensionState s)
+        {
+            if (s.Origin == null || !(dim.Curve is Line line)) return;
+            var delta = Map(s.Origin) - dim.Origin;
+            var along = line.Direction;
+            var shift = delta - along * delta.DotProduct(along);
+            var normal = view.ViewDirection;
+            shift -= normal * shift.DotProduct(normal);
+            // меньше 0,2 мм на листе — на месте
+            if (shift.GetLength() < 0.2 / 304.8 * Math.Max(1, view.Scale)) return;
+            ElementTransformUtils.MoveElement(_doc, dim.Id, shift);
+            _report.DimensionsMoved++;
+        }
+
+        /// <summary>Значения размера — те же, что до отражения (порядок цепочки отражение переворачивает); иначе — строка итога.</summary>
+        private void CheckValues(View view, Dimension dim, DimensionState s)
+        {
+            if (s.Values.Count == 0) return;
+            var now = new List<double>();
+            if (dim.NumberOfSegments == 0) { if (dim.Value.HasValue) now.Add(dim.Value.Value); }
+            else foreach (DimensionSegment seg in dim.Segments) if (seg.Value.HasValue) now.Add(seg.Value.Value);
+            var a = s.Values.OrderBy(v => v).ToList();
+            var b = now.OrderBy(v => v).ToList();
+            // полмиллиметра
+            const double tolerance = 0.5 / 304.8;
+            if (a.Count == b.Count && a.Zip(b, (x, y) => Math.Abs(x - y)).All(d => d < tolerance)) return;
+            _report.DimensionsChanged++;
+            _report.Add(view, dim.Id, "размер " + RevitCompat.Value(dim.Id), "значения изменились: было " + Mm(s.Values) + ", стало " + Mm(now));
+        }
+
+        private static string Mm(IEnumerable<double> feet) =>
+            string.Join(" / ", feet.Select(v => Math.Round(v * 304.8).ToString(CultureInfo.InvariantCulture)));
 
         private Dimension Create(View view, Line line, ReferenceArray refs, DimensionType type) =>
             type != null ? _doc.Create.NewDimension(view, line, refs, type) : _doc.Create.NewDimension(view, line, refs);
@@ -471,7 +551,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // имена осей в модели не повторяются — сначала временные
                     var n = 0;
                     var stamp = Guid.NewGuid().ToString("N").Substring(0, 6);
-                    foreach (var id in plan.Renames.Keys) byId[id].Name = "~" + stamp + "_" + n++;
+                    // знак «~» Revit в именах не принимает (первый запуск 12.11.2026 — оси не переименованы)
+                    foreach (var id in plan.Renames.Keys) byId[id].Name = "RAS_" + stamp + "_" + n++;
                     foreach (var kv in plan.Renames) byId[kv.Key].Name = kv.Value;
                 }
                 catch (Autodesk.Revit.Exceptions.ApplicationException ex)

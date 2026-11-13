@@ -37,6 +37,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         public string Reference;
         public XYZ Origin, LeaderEnd, Shoulder;
         public bool HasLeader;
+        // что показывала отметка до отражения — новая должна показать то же
+        public string Value;
         public List<KeyValuePair<ElementId, object>> Parameters = new List<KeyValuePair<ElementId, object>>();
     }
 
@@ -47,6 +49,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         public List<string> References = new List<string>();
         public XYZ Origin, Direction;
         public int Segments;
+        // значения сегментов до отражения, футы — после должны быть те же (порядок цепочки отражение переворачивает)
+        public List<double> Values = new List<double>();
         public List<SegmentText> Texts = new List<SegmentText>();
     }
 
@@ -293,6 +297,14 @@ namespace RASv2.BlockMirrorRotation.Revit
                 Shoulder = Try(() => spot.LeaderHasShoulder ? spot.LeaderShoulderPosition : null),
             };
             s.HasLeader = s.LeaderEnd != null && s.LeaderEnd.DistanceTo(s.Origin) > 1e-6;
+            try
+            {
+                s.Value = spot.ValueString;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                // значение не читается — новую отметку не с чем сверить
+            }
             foreach (Parameter p in spot.Parameters)
             {
                 if (p.IsReadOnly || !p.HasValue) continue;
@@ -317,10 +329,16 @@ namespace RASv2.BlockMirrorRotation.Revit
             d.Origin = dim.Origin;
             d.Direction = (dim.Curve as Line)?.Direction;
             if (dim.NumberOfSegments == 0)
+            {
                 d.Texts.Add(new SegmentText { Override = dim.ValueOverride, Prefix = dim.Prefix, Suffix = dim.Suffix, Above = dim.Above, Below = dim.Below });
+                if (dim.Value.HasValue) d.Values.Add(dim.Value.Value);
+            }
             else
                 foreach (DimensionSegment seg in dim.Segments)
+                {
                     d.Texts.Add(new SegmentText { Override = seg.ValueOverride, Prefix = seg.Prefix, Suffix = seg.Suffix, Above = seg.Above, Below = seg.Below });
+                    if (seg.Value.HasValue) d.Values.Add(seg.Value.Value);
+                }
             return d;
         }
 
