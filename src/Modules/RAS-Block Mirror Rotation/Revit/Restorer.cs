@@ -20,7 +20,7 @@ namespace RASv2.BlockMirrorRotation.Revit
 
     internal sealed class Report
     {
-        public int Views, ViewsFailed, Viewports, Datums, Tags, Spots, SpotsOnSheet, SpotsKept, Dimensions, DimensionsMoved, DimensionsMirrored,
+        public int Views, ViewsFailed, Viewports, Datums, Tags, Spots, SpotsOnSheet, SpotsKept, Dimensions, DimensionsMoved, DimensionsOutside, DimensionsMirrored,
                    DimensionsChanged, DimensionsRebuilt, Texts, Others, Renamed;
         public List<ReportRow> Rows = new List<ReportRow>();
         public List<string> Notes = new List<string>();
@@ -223,13 +223,18 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Add(view, d.Id, "«" + d.Name + "»", "концы не восстановлены: после отражения они поменялись местами");
                 return;
             }
-            if (type0 == DatumExtentType.ViewSpecific) datum.SetDatumExtentType(DatumEnds.End0, view, DatumExtentType.ViewSpecific);
-            if (type1 == DatumExtentType.ViewSpecific) datum.SetDatumExtentType(DatumEnds.End1, view, DatumExtentType.ViewSpecific);
-            if (type0 == DatumExtentType.ViewSpecific || type1 == DatumExtentType.ViewSpecific)
+            // конец с 3D-границей, который после отражения не на прежнем месте листа (больше 0,5 мм), — 2D на этом виде: 3D-граница
+            // общая для всех видов, Revit отражает её вместе с моделью (разработчик, 16.11.2026: «оси должны быть снизу»)
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var flat0 = type0 == DatumExtentType.ViewSpecific || p0.DistanceTo(q0) * mm > 0.5;
+            var flat1 = type1 == DatumExtentType.ViewSpecific || p1.DistanceTo(q1) * mm > 0.5;
+            if (flat0) datum.SetDatumExtentType(DatumEnds.End0, view, DatumExtentType.ViewSpecific);
+            if (flat1) datum.SetDatumExtentType(DatumEnds.End1, view, DatumExtentType.ViewSpecific);
+            if (flat0 || flat1)
                 datum.SetCurveInView(DatumExtentType.ViewSpecific, view, Line.CreateBound(p0, p1));
-            if (type0 == DatumExtentType.Model && datum.GetDatumExtentTypeInView(DatumEnds.End0, view) != DatumExtentType.Model)
+            if (!flat0 && datum.GetDatumExtentTypeInView(DatumEnds.End0, view) != DatumExtentType.Model)
                 datum.SetDatumExtentType(DatumEnds.End0, view, DatumExtentType.Model);
-            if (type1 == DatumExtentType.Model && datum.GetDatumExtentTypeInView(DatumEnds.End1, view) != DatumExtentType.Model)
+            if (!flat1 && datum.GetDatumExtentTypeInView(DatumEnds.End1, view) != DatumExtentType.Model)
                 datum.SetDatumExtentType(DatumEnds.End1, view, DatumExtentType.Model);
 
             // кружок — на той стороне листа, где был (13.11.2026, после плана Фм-1: «везде как на листе»; до того днём — «кружок
@@ -606,7 +611,11 @@ namespace RASv2.BlockMirrorRotation.Revit
             var reachKept = Reach(view, dim, across, origin + shift);
             var info = $"сдвиг на прежнюю сторону {shift.GetLength() * mm:0.#} мм листа; до элементов: отражённый {reachMirrored * mm:0.#} мм, " +
                        $"как на листе {reachKept * mm:0.#} мм";
-            if (reachKept * mm > reachMirrored * mm + 2)
+            // снаружи чертежа (за габаритом модели) — всегда как на листе: цепочки по краю плана и разреза (разработчик, 16.11.2026:
+            // «размеры, которые были снизу, должны остаться снизу»); правило «у своих элементов» — только внутри чертежа
+            var outside = Outside(state, s);
+            if (outside) info += "; снаружи чертежа";
+            if (!outside && reachKept * mm > reachMirrored * mm + 2)
             {
                 _report.DimensionsMirrored++;
                 _report.Debug.Add(head + info + " — оставлен отражённым, у своих элементов");
@@ -617,7 +626,28 @@ namespace RASv2.BlockMirrorRotation.Revit
             ElementTransformUtils.MoveElement(_doc, dim.Id, shift);
             if (pinned) dim.Pinned = true;
             _report.DimensionsMoved++;
+            if (outside) _report.DimensionsOutside++;
             _report.Debug.Add(head + info + " — как на листе");
+        }
+
+        /// <summary>Размерная линия до отражения — за габаритом модели на виде (поперёк линии); габарита нет — нет.</summary>
+        private static bool Outside(ViewState v, DimensionState s)
+        {
+            if (v.Model == null || v.Right == null || v.Up == null || s.Direction == null || s.Origin == null) return false;
+            // поперёк линии в осях вида
+            var ax = -s.Direction.DotProduct(v.Up);
+            var ay = s.Direction.DotProduct(v.Right);
+            var c = s.Origin.DotProduct(v.Right) * ax + s.Origin.DotProduct(v.Up) * ay;
+            var lo = double.MaxValue;
+            var hi = double.MinValue;
+            foreach (var x in new[] { v.Model[0], v.Model[1] })
+                foreach (var y in new[] { v.Model[2], v.Model[3] })
+                {
+                    var k = x * ax + y * ay;
+                    lo = Math.Min(lo, k);
+                    hi = Math.Max(hi, k);
+                }
+            return c < lo || c > hi;
         }
 
         /// <summary>

@@ -273,7 +273,7 @@ namespace RASv2.BlockMirrorRotation
                 }
                 journal.AppendLine($"Восстановлено: видов {report.Views} (не вышло {report.ViewsFailed}), видов возвращено на место листа {report.Viewports}, осей и уровней {report.Datums}, марок {report.Tags}, " +
                                    $"отметок {report.Spots} (как на листе {report.SpotsOnSheet}, оставлено прежних {report.SpotsKept}), размеров целы {report.Dimensions} " +
-                                   $"(на прежнюю сторону листа {report.DimensionsMoved}, оставлены у своих элементов {report.DimensionsMirrored}, " +
+                                   $"(на прежнюю сторону листа {report.DimensionsMoved}, из них снаружи чертежа {report.DimensionsOutside}, оставлены у своих элементов {report.DimensionsMirrored}, " +
                                    $"значения изменились {report.DimensionsChanged}), построено заново {report.DimensionsRebuilt}, текстов {report.Texts}, " +
                                    $"прочее на месте {report.Others}, осей переименовано {report.Renamed}; строк итога {report.Rows.Count + report.RowsDropped}");
                 if (p.ShotSheets != null) journal.AppendLine(Shots(app, doc, p.ShotSheets, Path.Combine(p.ShotsDir, "после"), "Снимки листов после восстановления"));

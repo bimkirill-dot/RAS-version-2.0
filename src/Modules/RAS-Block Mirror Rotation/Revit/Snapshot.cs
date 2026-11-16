@@ -82,6 +82,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         public ElementId ViewportId;
         public XYZ Anchor, AnchorOnSheet;
         public string AnchorWhat;
+        // габарит модели на виде до отражения — вдоль Right и Up вида (x0, x1, y0, y1); размер за ним — снаружи чертежа
+        public double[] Model;
         // направления вида до отражения: «как на листе» — точка оформления там же относительно якоря (13.11.2026)
         public XYZ Right, Up;
         public List<DatumState> Datums = new List<DatumState>();
@@ -277,9 +279,10 @@ namespace RASv2.BlockMirrorRotation.Revit
                                      (ends.Min(p => p.Z) + ends.Max(p => p.Z)) / 2);
                     what = "середина осей";
                 }
+                var center = ModelCenter(view, out v.Model);
                 if (anchor == null)
                 {
-                    anchor = ModelCenter(view);
+                    anchor = center;
                     what = "середина модели на виде";
                 }
                 if (anchor == null)
@@ -306,8 +309,9 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Середина элементов модели на виде — в осях вида (вправо, вверх), в пределах рамки обрезки, если она включена; глубина —
         /// середина рамки. Оформление (размеры, марки, виды) не учитывается: оно отражается по-своему. Модели нет — null.
         /// </summary>
-        private static XYZ ModelCenter(View view)
+        private static XYZ ModelCenter(View view, out double[] model)
         {
+            model = null;
             var crop = view.CropBox;
             if (crop == null) return null;
             var toView = crop.Transform.Inverse;
@@ -340,7 +344,19 @@ namespace RASv2.BlockMirrorRotation.Revit
                 minX = Math.Min(minX, x0); minY = Math.Min(minY, y0); maxX = Math.Max(maxX, x1); maxY = Math.Max(maxY, y1);
             }
             if (minX > maxX) return null;
-            return crop.Transform.OfPoint(new XYZ((minX + maxX) / 2, (minY + maxY) / 2, (crop.Min.Z + crop.Max.Z) / 2));
+            var center = crop.Transform.OfPoint(new XYZ((minX + maxX) / 2, (minY + maxY) / 2, (crop.Min.Z + crop.Max.Z) / 2));
+            // габарит — вдоль Right и Up вида (оси рамки обрезки могут не совпадать с ними по знаку)
+            var right = view.RightDirection;
+            var up = view.UpDirection;
+            double r0 = double.MaxValue, r1 = double.MinValue, u0 = double.MaxValue, u1 = double.MinValue;
+            for (var i = 0; i < 4; i++)
+            {
+                var p = crop.Transform.OfPoint(new XYZ((i & 1) == 0 ? minX : maxX, (i & 2) == 0 ? minY : maxY, crop.Min.Z));
+                r0 = Math.Min(r0, p.DotProduct(right)); r1 = Math.Max(r1, p.DotProduct(right));
+                u0 = Math.Min(u0, p.DotProduct(up)); u1 = Math.Max(u1, p.DotProduct(up));
+            }
+            model = new[] { r0, r1, u0, u1 };
+            return center;
         }
 
         /// <summary>
