@@ -171,7 +171,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// </summary>
         private void Viewport(View view, ViewState s)
         {
-            var head = $"вид на листе | {view.Name} | обрезка {view.CropBoxActive} | ";
+            var head = $"вид на листе | {view.Name} | обрезка {view.CropBoxActive} | {s.AnchorWhat} | ";
             if (s.ViewportId == null || s.Anchor == null || s.AnchorOnSheet == null)
             {
                 _report.Debug.Add(head + "место на листе не запомнено");
@@ -340,9 +340,12 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
             if (_doc.GetElement(s.Id) != null)
             {
+                // свойства прежней — до удаления: удалённую читать нельзя (16.11.2026: все 7 отметок Фм-1 — «The referenced object
+                // is not valid», хотя новые стояли)
+                var oldInfo = $"ссылка на {RefInfo(reference)} | закреплена {old?.Pinned} | группа {Id(old?.GroupId)} | вид {Id(old?.OwnerViewId)} ";
                 var why = DeleteOld(view, old, s.Id);
                 _report.Debug.Add($"отметка | {view.Name} | {RevitCompat.Value(s.Id)} → {RevitCompat.Value(created.Id)} | {s.Value} | " +
-                                  $"ссылка на {RefInfo(reference)} | закреплена {old?.Pinned} | группа {Id(old?.GroupId)} | вид {Id(old?.OwnerViewId)} " +
+                                  oldInfo +
                                   $"(этот {RevitCompat.Value(view.Id)}) | {why ?? "прежняя удалена"} | " +
                                   (whyKeep == null ? (view is ViewPlan ? "вместе с элементом" : "как на листе") : "вместе с элементом: как на листе — " + whyKeep));
                 if (why == "скрыта")
@@ -581,7 +584,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 return;
             }
             var target = Keep(view, state, s.Origin);
-            var delta = target - dim.Origin;
+            var origin = Snapshot.Origin(dim);
+            var delta = target - origin;
             var along = line.Direction;
             var normal = view.ViewDirection;
             var shift = delta - along * delta.DotProduct(along);
@@ -598,8 +602,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             // линии протянутся через весь чертёж: «2700» над уступом плиты Фм-1 — уступ после отражения внизу, размер должен
             // остаться у него (отражённым), а цепочки у осей — на прежней стороне листа
             var across = normal.CrossProduct(along).Normalize();
-            var reachMirrored = Reach(view, dim, across, dim.Origin);
-            var reachKept = Reach(view, dim, across, dim.Origin + shift);
+            var reachMirrored = Reach(view, dim, across, origin);
+            var reachKept = Reach(view, dim, across, origin + shift);
             var info = $"сдвиг на прежнюю сторону {shift.GetLength() * mm:0.#} мм листа; до элементов: отражённый {reachMirrored * mm:0.#} мм, " +
                        $"как на листе {reachKept * mm:0.#} мм";
             if (reachKept * mm > reachMirrored * mm + 2)

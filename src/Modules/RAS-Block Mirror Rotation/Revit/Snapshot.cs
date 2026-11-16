@@ -81,6 +81,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         // видовой экран на листе и точка-якорь: где в модели (Anchor) и где на листе (AnchorOnSheet) — чтобы вернуть вид на место
         public ElementId ViewportId;
         public XYZ Anchor, AnchorOnSheet;
+        public string AnchorWhat;
         // направления вида до отражения: «как на листе» — точка оформления там же относительно якоря (13.11.2026)
         public XYZ Right, Up;
         public List<DatumState> Datums = new List<DatumState>();
@@ -258,34 +259,105 @@ namespace RASv2.BlockMirrorRotation.Revit
             return v;
         }
 
-        /// <summary>Видовой экран и точка-якорь вида: середина рамки обрезки, без обрезки — середина осей и уровней на виде.</summary>
+        /// <summary>
+        /// Видовой экран и точка-якорь вида: середина модели на виде (в пределах обрезки); без обрезки и с осями — середина осей;
+        /// модели нет — середина рамки обрезки. Середина рамки — не середина чертежа (16.11.2026, лист 5 Фм-1: рамка обрезки
+        /// плана выше чертежа — план, отражённый вокруг неё, ушёл за верх листа, разрез 1-1 — вправо).
+        /// </summary>
         private static void Place(View view, Viewport viewport, ViewState v, List<string> skipped)
         {
             try
             {
                 XYZ anchor = null;
+                string what = null;
                 if (!view.CropBoxActive && v.Datums.Count > 0)
                 {
                     var ends = v.Datums.SelectMany(d => new[] { d.End0, d.End1 }).ToList();
                     anchor = new XYZ((ends.Min(p => p.X) + ends.Max(p => p.X)) / 2, (ends.Min(p => p.Y) + ends.Max(p => p.Y)) / 2,
                                      (ends.Min(p => p.Z) + ends.Max(p => p.Z)) / 2);
+                    what = "середина осей";
+                }
+                if (anchor == null)
+                {
+                    anchor = ModelCenter(view);
+                    what = "середина модели на виде";
                 }
                 if (anchor == null)
                 {
                     var box = view.CropBox;
                     if (box == null) return;
                     anchor = box.Transform.OfPoint((box.Min + box.Max) / 2);
+                    what = "середина рамки обрезки";
                 }
                 var onSheet = OnSheet(view, viewport, anchor);
                 if (onSheet == null) return;
                 v.ViewportId = viewport.Id;
                 v.Anchor = anchor;
                 v.AnchorOnSheet = onSheet;
+                v.AnchorWhat = what;
             }
             catch (Autodesk.Revit.Exceptions.ApplicationException ex)
             {
                 skipped.Add($"{view.Name}: место вида на листе не запомнено — {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// Середина элементов модели на виде — в осях вида (вправо, вверх), в пределах рамки обрезки, если она включена; глубина —
+        /// середина рамки. Оформление (размеры, марки, виды) не учитывается: оно отражается по-своему. Модели нет — null.
+        /// </summary>
+        private static XYZ ModelCenter(View view)
+        {
+            var crop = view.CropBox;
+            if (crop == null) return null;
+            var toView = crop.Transform.Inverse;
+            double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+            foreach (var e in new FilteredElementCollector(view.Document, view.Id).WhereElementIsNotElementType())
+            {
+                if (e.ViewSpecific || e is DatumPlane || e.Category == null || e.Category.CategoryType != CategoryType.Model) continue;
+                BoundingBoxXYZ b;
+                try
+                {
+                    b = e.get_BoundingBox(view);
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    continue;
+                }
+                if (b == null) continue;
+                double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
+                for (var i = 0; i < 8; i++)
+                {
+                    var q = toView.OfPoint(b.Transform.OfPoint(new XYZ((i & 1) == 0 ? b.Min.X : b.Max.X, (i & 2) == 0 ? b.Min.Y : b.Max.Y,
+                                                                        (i & 4) == 0 ? b.Min.Z : b.Max.Z)));
+                    x0 = Math.Min(x0, q.X); y0 = Math.Min(y0, q.Y); x1 = Math.Max(x1, q.X); y1 = Math.Max(y1, q.Y);
+                }
+                if (view.CropBoxActive)
+                {
+                    x0 = Math.Max(x0, crop.Min.X); y0 = Math.Max(y0, crop.Min.Y); x1 = Math.Min(x1, crop.Max.X); y1 = Math.Min(y1, crop.Max.Y);
+                    if (x0 > x1 || y0 > y1) continue;
+                }
+                minX = Math.Min(minX, x0); minY = Math.Min(minY, y0); maxX = Math.Max(maxX, x1); maxY = Math.Max(maxY, y1);
+            }
+            if (minX > maxX) return null;
+            return crop.Transform.OfPoint(new XYZ((minX + maxX) / 2, (minY + maxY) / 2, (crop.Min.Z + crop.Max.Z) / 2));
+        }
+
+        /// <summary>
+        /// Начало размера: у одиночного — его, у цепочки — середина начал сегментов (Dimension.Origin у цепочки — исключение;
+        /// 16.11.2026: на листах Фм-1 не запомнено 42 цепочки из 74 размеров — их оставлял на месте сам Revit).
+        /// </summary>
+        public static XYZ Origin(Dimension dim)
+        {
+            if (dim.NumberOfSegments == 0) return dim.Origin;
+            XYZ sum = XYZ.Zero;
+            var n = 0;
+            foreach (DimensionSegment seg in dim.Segments)
+            {
+                sum += seg.Origin;
+                n++;
+            }
+            return n == 0 ? null : sum / n;
         }
 
         /// <summary>Точка модели на листе — через видовой экран; вид с разделённой обрезкой или без преобразований — null.</summary>
@@ -366,7 +438,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         {
             var d = new DimensionState { Id = dim.Id, TypeId = dim.GetTypeId(), Segments = Math.Max(1, dim.NumberOfSegments) };
             foreach (Reference r in dim.References) d.References.Add(r.ConvertToStableRepresentation(doc));
-            d.Origin = dim.Origin;
+            d.Origin = Origin(dim);
             d.Direction = (dim.Curve as Line)?.Direction;
             if (dim.NumberOfSegments == 0)
             {
