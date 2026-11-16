@@ -107,6 +107,12 @@ namespace RASv2.BlockMirrorRotation
                 var window = new MirrorWindow(views.Count);
                 new WindowInteropHelper(window).Owner = app.MainWindowHandle;
                 if (window.ShowDialog() != true) return;
+                // быстрая проверка (13.11.2026: прогон всего блока — 16 минут): оформление — только у видов отобранных листов
+                if (window.OnlyFilteredOn)
+                {
+                    var only = new HashSet<ElementId>(SheetShots.Sheets(doc, window.ShotsFilterText).SelectMany(s => s.GetAllPlacedViews()));
+                    views = views.Where(v => only.Contains(v.Id)).ToList();
+                }
 
                 if (_show == null)
                 {
@@ -141,6 +147,7 @@ namespace RASv2.BlockMirrorRotation
                 }
                 var journal = new StringBuilder();
                 journal.AppendLine($"Отразить блок — {doc.Title}, {DateTime.Now:dd.MM.yyyy HH:mm}, {Environment.UserName}, Revit {_context.RevitYear}, сборка {_context.BuildId}");
+                if (window.OnlyFilteredOn) journal.AppendLine($"Быстрая проверка: только виды листов «{window.ShotsFilterText}»");
                 journal.AppendLine($"Запомнено: видов {snapshot.Views.Count}, осей и уровней {snapshot.Views.Sum(v => v.Datums.Count)}, марок {snapshot.Views.Sum(v => v.Tags.Count)}, " +
                                    $"отметок {snapshot.Views.Sum(v => v.Spots.Count)}, размеров {snapshot.Views.Sum(v => v.Dimensions.Count)}, текстов {snapshot.Views.Sum(v => v.Texts.Count)}, " +
                                    $"прочего {snapshot.Views.Sum(v => v.Others.Count)}; точек модели для поиска отражения — {snapshot.ModelPoints.Count}");
@@ -265,7 +272,8 @@ namespace RASv2.BlockMirrorRotation
                     progress.Close();
                 }
                 journal.AppendLine($"Восстановлено: видов {report.Views} (не вышло {report.ViewsFailed}), видов возвращено на место листа {report.Viewports}, осей и уровней {report.Datums}, марок {report.Tags}, " +
-                                   $"отметок {report.Spots} (оставлено прежних {report.SpotsKept}), размеров целы {report.Dimensions} (линия переставлена {report.DimensionsMoved}, " +
+                                   $"отметок {report.Spots} (как на листе {report.SpotsOnSheet}, оставлено прежних {report.SpotsKept}), размеров целы {report.Dimensions} " +
+                                   $"(на прежнюю сторону листа {report.DimensionsMoved}, оставлены у своих элементов {report.DimensionsMirrored}, " +
                                    $"значения изменились {report.DimensionsChanged}), построено заново {report.DimensionsRebuilt}, текстов {report.Texts}, " +
                                    $"прочее на месте {report.Others}, осей переименовано {report.Renamed}; строк итога {report.Rows.Count + report.RowsDropped}");
                 if (p.ShotSheets != null) journal.AppendLine(Shots(app, doc, p.ShotSheets, Path.Combine(p.ShotsDir, "после"), "Снимки листов после восстановления"));

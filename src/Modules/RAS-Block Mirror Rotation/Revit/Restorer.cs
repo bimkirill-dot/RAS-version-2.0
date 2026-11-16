@@ -20,7 +20,8 @@ namespace RASv2.BlockMirrorRotation.Revit
 
     internal sealed class Report
     {
-        public int Views, ViewsFailed, Viewports, Datums, Tags, Spots, SpotsKept, Dimensions, DimensionsMoved, DimensionsChanged, DimensionsRebuilt, Texts, Others, Renamed;
+        public int Views, ViewsFailed, Viewports, Datums, Tags, Spots, SpotsOnSheet, SpotsKept, Dimensions, DimensionsMoved, DimensionsMirrored,
+                   DimensionsChanged, DimensionsRebuilt, Texts, Others, Renamed;
         public List<ReportRow> Rows = new List<ReportRow>();
         public List<string> Notes = new List<string>();
         /// <summary>Разбор по каждому размеру и отметке — отдельным файлом рядом с журналом (13.11.2026: «ничего не изменилось»).</summary>
@@ -121,7 +122,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, state, d));
                     foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(tag));
                     foreach (var text in state.Texts) One(view, text.Id, null, () => Text(view, text));
-                    foreach (var spot in state.Spots) One(view, spot.Id, null, () => Spot(view, spot));
+                    foreach (var spot in state.Spots) One(view, spot.Id, null, () => Spot(view, state, spot));
                     foreach (var dim in state.Dimensions) One(view, dim.Id, null, () => Dimension(view, state, dim));
                     foreach (var other in state.Others) Other(view, state, other);
                     // вид на листе — последним: кружки и размеры меняют габариты вида, и Revit сдвигает видовой экран
@@ -294,7 +295,7 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         // ── высотные отметки: заново ──
 
-        private void Spot(View view, SpotState s)
+        private void Spot(View view, ViewState state, SpotState s)
         {
             var name = "высотная отметка " + RevitCompat.Value(s.Id);
             // ссылка — у нынешней отметки: Revit отразил её вместе с элементом. Запомненная до отражения может указать уже
@@ -318,60 +319,32 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Add(view, s.Id, name, "не к чему привязать заново — оставлена как есть");
                 return;
             }
-            var origin = Map(s.Origin);
-            XYZ end, bend;
-            if (s.HasLeader)
+            // на разрезах, фасадах и узлах — как на листе (с той же стороны, что размеры): высота от места на листе не зависит;
+            // на планах — вместе с элементом: там место отметки — само место на плане (13.11.2026, «везде как на листе»)
+            SpotDimension created = null;
+            string whyKeep = null;
+            if (!(view is ViewPlan))
             {
-                end = Map(s.LeaderEnd);
-                bend = s.Shoulder != null ? Map(s.Shoulder) : end;
+                created = NewSpot(view, s, reference, p => Keep(view, state, p), out whyKeep);
+                if (created != null) _report.SpotsOnSheet++;
             }
-            else
-            {
-                // без выноски точки излома и конца не видны, но API нужны разные точки — в плоскости вида
-                bend = origin + view.UpDirection + view.RightDirection;
-                end = bend + view.RightDirection;
-            }
-            var created = _doc.Create.NewSpotElevation(view, reference, origin, bend, end, origin, s.HasLeader);
             if (created == null)
             {
-                _report.Add(view, s.Id, name, "Revit не поставил отметку заново — оставлена как есть");
-                return;
-            }
-            if (created.GetTypeId() != s.TypeId) created.ChangeTypeId(s.TypeId);
-            foreach (var kv in s.Parameters)
-            {
-                var p = created.Parameters.Cast<Parameter>().FirstOrDefault(x => x.Id == kv.Key);
-                if (p == null || p.IsReadOnly) continue;
-                try
+                created = NewSpot(view, s, reference, Map, out var whyMap);
+                if (created == null)
                 {
-                    switch (kv.Value)
-                    {
-                        case int i: p.Set(i); break;
-                        case double v: p.Set(v); break;
-                        case string str: p.Set(str); break;
-                        case ElementId id: p.Set(id); break;
-                    }
+                    _report.SpotsKept++;
+                    _report.Add(view, s.Id, name, "новая не поставлена (" + whyMap + ") — оставлена прежняя, как её отразил Revit");
+                    return;
                 }
-                catch (Autodesk.Revit.Exceptions.ApplicationException)
-                {
-                    // параметр не принимает прежнее значение у новой отметки (зависит от типа) — остаётся по типу
-                }
-            }
-            // новая показывает не то, что прежняя, — убрать новую, прежняя остаётся (Revit отразил её вместе с элементом)
-            var now = ValueOf(created);
-            if (s.Value != null && now != null && now != s.Value)
-            {
-                _doc.Delete(created.Id);
-                _report.SpotsKept++;
-                _report.Add(view, s.Id, name, "новая показала бы «" + now + "» вместо «" + s.Value + "» — оставлена прежняя");
-                return;
             }
             if (_doc.GetElement(s.Id) != null)
             {
                 var why = DeleteOld(view, old, s.Id);
                 _report.Debug.Add($"отметка | {view.Name} | {RevitCompat.Value(s.Id)} → {RevitCompat.Value(created.Id)} | {s.Value} | " +
                                   $"ссылка на {RefInfo(reference)} | закреплена {old?.Pinned} | группа {Id(old?.GroupId)} | вид {Id(old?.OwnerViewId)} " +
-                                  $"(этот {RevitCompat.Value(view.Id)}) | {why ?? "прежняя удалена"}");
+                                  $"(этот {RevitCompat.Value(view.Id)}) | {why ?? "прежняя удалена"} | " +
+                                  (whyKeep == null ? (view is ViewPlan ? "вместе с элементом" : "как на листе") : "вместе с элементом: как на листе — " + whyKeep));
                 if (why == "скрыта")
                 {
                     _report.Add(view, s.Id, name, "прежнюю не удалить — скрыта на виде, поставлена новая");
@@ -386,6 +359,77 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
             _report.Spots++;
+        }
+
+        /// <summary>
+        /// Новая отметка по той же ссылке, точки — через at (как на листе или вместе с элементом); показала не то же значение,
+        /// что до отражения, или Revit не поставил — отменяется (своя вложенная операция), null и причина.
+        /// </summary>
+        private SpotDimension NewSpot(View view, SpotState s, Reference reference, Func<XYZ, XYZ> at, out string why)
+        {
+            why = null;
+            var origin = at(s.Origin);
+            XYZ end, bend;
+            if (s.HasLeader)
+            {
+                end = at(s.LeaderEnd);
+                bend = s.Shoulder != null ? at(s.Shoulder) : end;
+            }
+            else
+            {
+                // без выноски точки излома и конца не видны, но API нужны разные точки — в плоскости вида
+                bend = origin + view.UpDirection + view.RightDirection;
+                end = bend + view.RightDirection;
+            }
+            using (var st = new SubTransaction(_doc))
+            {
+                st.Start();
+                try
+                {
+                    var created = _doc.Create.NewSpotElevation(view, reference, origin, bend, end, origin, s.HasLeader);
+                    if (created == null)
+                    {
+                        st.RollBack();
+                        why = "Revit не поставил";
+                        return null;
+                    }
+                    if (created.GetTypeId() != s.TypeId) created.ChangeTypeId(s.TypeId);
+                    foreach (var kv in s.Parameters)
+                    {
+                        var p = created.Parameters.Cast<Parameter>().FirstOrDefault(x => x.Id == kv.Key);
+                        if (p == null || p.IsReadOnly) continue;
+                        try
+                        {
+                            switch (kv.Value)
+                            {
+                                case int i: p.Set(i); break;
+                                case double v: p.Set(v); break;
+                                case string str: p.Set(str); break;
+                                case ElementId id: p.Set(id); break;
+                            }
+                        }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException)
+                        {
+                            // параметр не принимает прежнее значение у новой отметки (зависит от типа) — остаётся по типу
+                        }
+                    }
+                    var now = ValueOf(created);
+                    if (s.Value != null && now != null && now != s.Value)
+                    {
+                        st.RollBack();
+                        why = "показала бы «" + now + "» вместо «" + s.Value + "»";
+                        return null;
+                    }
+                    st.Commit();
+                    return created;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                {
+                    if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                    why = ex.Message.Split('\n')[0].Trim();
+                    return null;
+                }
+            }
         }
 
         /// <summary>
@@ -539,18 +583,124 @@ namespace RASv2.BlockMirrorRotation.Revit
             var target = Keep(view, state, s.Origin);
             var delta = target - dim.Origin;
             var along = line.Direction;
-            var shift = delta - along * delta.DotProduct(along);
             var normal = view.ViewDirection;
+            var shift = delta - along * delta.DotProduct(along);
             shift -= normal * shift.DotProduct(normal);
-            // на листе, мм: куда ушло начало от отражённого, сдвиг поперёк линии
             var scale = Math.Max(1, view.Scale);
-            _report.Debug.Add(head + $"было {P(s.Origin)} → должно {P(target)}, стало {P(dim.Origin)}; вдоль {D(along)}, вид {D(normal)}, " +
-                              $"вправо {D(view.RightDirection)}; разница {delta.GetLength() * 304.8 / scale:0.#} мм листа, поперёк {shift.GetLength() * 304.8 / scale:0.#}");
+            var mm = 304.8 / scale;
             // меньше 0,2 мм на листе — на месте
-            if (shift.GetLength() < 0.2 / 304.8 * scale) return;
+            if (shift.GetLength() * mm < 0.2)
+            {
+                _report.Debug.Add(head + "на месте");
+                return;
+            }
+            // как на листе — только если оттуда до размеряемых элементов не дальше, чем с отражённой стороны. Иначе выносные
+            // линии протянутся через весь чертёж: «2700» над уступом плиты Фм-1 — уступ после отражения внизу, размер должен
+            // остаться у него (отражённым), а цепочки у осей — на прежней стороне листа
+            var across = normal.CrossProduct(along).Normalize();
+            var reachMirrored = Reach(view, dim, across, dim.Origin);
+            var reachKept = Reach(view, dim, across, dim.Origin + shift);
+            var info = $"сдвиг на прежнюю сторону {shift.GetLength() * mm:0.#} мм листа; до элементов: отражённый {reachMirrored * mm:0.#} мм, " +
+                       $"как на листе {reachKept * mm:0.#} мм";
+            if (reachKept * mm > reachMirrored * mm + 2)
+            {
+                _report.DimensionsMirrored++;
+                _report.Debug.Add(head + info + " — оставлен отражённым, у своих элементов");
+                return;
+            }
+            var pinned = dim.Pinned;
+            if (pinned) dim.Pinned = false;
             ElementTransformUtils.MoveElement(_doc, dim.Id, shift);
+            if (pinned) dim.Pinned = true;
             _report.DimensionsMoved++;
-            _report.Debug.Add(head + $"сдвинут, теперь {P(dim.Origin)}");
+            _report.Debug.Add(head + info + " — как на листе");
+        }
+
+        /// <summary>
+        /// Насколько размерная линия в точке at далека от размеряемых элементов поперёк линии (across): наибольшее из расстояний
+        /// от линии до элемента — длина самой длинной выносной линии без отступа. Элемент не найден — не учитывается.
+        /// </summary>
+        private double Reach(View view, Dimension dim, XYZ across, XYZ at)
+        {
+            var c = at.DotProduct(across);
+            var worst = 0.0;
+            foreach (Reference r in dim.References)
+            {
+                var span = Span(view, r, across);
+                if (span == null) continue;
+                var d = c < span[0] ? span[0] - c : c > span[1] ? c - span[1] : 0;
+                worst = Math.Max(worst, d);
+            }
+            return worst;
+        }
+
+        /// <summary>Где элемент ссылки поперёк размерной линии: [от, до]; не понять — null.</summary>
+        private double[] Span(View view, Reference r, XYZ across)
+        {
+            var e = _doc.GetElement(r.ElementId);
+            if (e == null) return null;
+            var points = new List<XYZ>();
+            try
+            {
+                if (e is DatumPlane datum)
+                {
+                    var c = datum.GetCurvesInView(DatumExtentType.ViewSpecific, view).FirstOrDefault();
+                    if (c != null && c.IsBound) points.AddRange(new[] { c.GetEndPoint(0), c.GetEndPoint(1) });
+                }
+                else if (e is ReferencePlane plane)
+                    points.AddRange(new[] { plane.BubbleEnd, plane.FreeEnd });
+                else if (e is CurveElement curve && curve.GeometryCurve != null)
+                    points.AddRange(curve.GeometryCurve.Tessellate());
+                else
+                {
+                    Collect(e.GetGeometryObjectFromReference(r), points);
+                    // у семейства без своей геометрии точки — в координатах семейства: вне рамки элемента — перевести
+                    if (points.Count > 0 && e is Instance instance && e.get_BoundingBox(null) is BoundingBoxXYZ box && !points.All(p => Inside(box, p)))
+                    {
+                        var transform = instance.GetTotalTransform();
+                        points = points.Select(transform.OfPoint).ToList();
+                    }
+                }
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                points.Clear();
+            }
+            if (points.Count == 0 && e.get_BoundingBox(view) is BoundingBoxXYZ b)
+                for (var i = 0; i < 8; i++)
+                    points.Add(b.Transform.OfPoint(new XYZ((i & 1) == 0 ? b.Min.X : b.Max.X, (i & 2) == 0 ? b.Min.Y : b.Max.Y, (i & 4) == 0 ? b.Min.Z : b.Max.Z)));
+            if (points.Count == 0) return null;
+            var values = points.Select(p => p.DotProduct(across)).ToList();
+            return new[] { values.Min(), values.Max() };
+        }
+
+        private static void Collect(GeometryObject g, List<XYZ> points)
+        {
+            switch (g)
+            {
+                case Face face:
+                    foreach (EdgeArray loop in face.EdgeLoops)
+                        foreach (Edge edge in loop) points.AddRange(edge.Tessellate());
+                    break;
+                case Edge edge:
+                    points.AddRange(edge.Tessellate());
+                    break;
+                case Curve curve when curve.IsBound:
+                    points.AddRange(curve.Tessellate());
+                    break;
+                case Point point:
+                    points.Add(point.Coord);
+                    break;
+            }
+        }
+
+        private static bool Inside(BoundingBoxXYZ box, XYZ p)
+        {
+            // 0,1 фута — запас на округление рамки
+            const double pad = 0.1;
+            var q = box.Transform.Inverse.OfPoint(p);
+            return q.X >= box.Min.X - pad && q.X <= box.Max.X + pad && q.Y >= box.Min.Y - pad && q.Y <= box.Max.Y + pad &&
+                   q.Z >= box.Min.Z - pad && q.Z <= box.Max.Z + pad;
         }
 
         private static string P(XYZ p) => p == null ? "—" :

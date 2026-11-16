@@ -25,6 +25,10 @@
                        Foreground="{DynamicResource Muted}" />
             <TextBox x:Name="ShotsFilter" ToolTip="Пусто — все листы. Например, «СЖм-4» — листы стены СЖм-4" />
         </DockPanel>
+        <!-- быстрая проверка (13.11.2026): прогон всего блока — 16 минут -->
+        <CheckBox x:Name="OnlyFiltered" Margin="24,6,0,0" IsEnabled="False">
+            <TextBlock TextWrapping="Wrap" Text="Оформление восстанавливать только на этих листах — быстрая проверка" />
+        </CheckBox>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
             <Button x:Name="Go" Content="Выполнить" Style="{StaticResource PrimaryButton}" IsDefault="True" Margin="0,0,8,0" Click="Go_Click" />
             <Button Content="Отмена" IsCancel="True" />

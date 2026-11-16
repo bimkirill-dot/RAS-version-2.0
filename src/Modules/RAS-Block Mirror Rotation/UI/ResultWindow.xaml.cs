@@ -35,7 +35,9 @@ namespace RASv2.BlockMirrorRotation.UI
             Summary.Text = "Модель отражена, оформление восстановлено на видах: " + report.Views +
                            (report.ViewsFailed > 0 ? " (не вышло — " + report.ViewsFailed + ")" : "") + ".\n" +
                            "Осей и уровней — " + report.Datums + ", марок — " + report.Tags + ", высотных отметок поставлено заново — " + report.Spots +
-                           ", размеров целы — " + report.Dimensions + " (линия переставлена — " + report.DimensionsMoved + ", значения изменились — " +
+                           " (как на листе — " + report.SpotsOnSheet + ")" +
+                           ", размеров целы — " + report.Dimensions + " (на прежнюю сторону листа — " + report.DimensionsMoved +
+                           ", оставлены у своих элементов — " + report.DimensionsMirrored + ", значения изменились — " +
                            report.DimensionsChanged + "), построено заново — " + report.DimensionsRebuilt + ", текстов — " + report.Texts +
                            (report.Renamed > 0 ? ", осей переименовано — " + report.Renamed : "") + ".\n" +
                            (problems == 0 ? "Всё на месте — проверять листы не нужно." : "Требует внимания: " + problems +

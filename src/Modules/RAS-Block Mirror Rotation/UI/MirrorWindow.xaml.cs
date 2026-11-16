@@ -28,7 +28,11 @@ namespace RASv2.BlockMirrorRotation.UI
         /// <summary>Какие листы снимать; null — снимки не нужны, пусто — все листы, иначе — часть номера или имени.</summary>
         public string ShotsFilterText => ShotsBeforeOn || ShotsAfterOn ? ShotsFilter.Text.Trim() : null;
 
-        private void Shots_Changed(object sender, RoutedEventArgs e) => ShotsFilterRow.IsEnabled = ShotsBeforeOn || ShotsAfterOn;
+        /// <summary>Оформление — только на отобранных листах (быстрая проверка); фильтр пуст — все.</summary>
+        public bool OnlyFilteredOn => OnlyFiltered.IsEnabled && OnlyFiltered.IsChecked == true && !string.IsNullOrEmpty(ShotsFilterText);
+
+        private void Shots_Changed(object sender, RoutedEventArgs e) =>
+            ShotsFilterRow.IsEnabled = OnlyFiltered.IsEnabled = ShotsBeforeOn || ShotsAfterOn;
 
         private void Go_Click(object sender, RoutedEventArgs e) => DialogResult = true;
     }
