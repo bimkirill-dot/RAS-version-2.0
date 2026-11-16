@@ -328,16 +328,33 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Середина элементов модели на виде — в осях вида (вправо, вверх), в пределах рамки обрезки, если она включена; глубина —
         /// середина рамки. Оформление (размеры, марки, виды) не учитывается: оно отражается по-своему. Модели нет — null.
         /// </summary>
+        // не чертёж: связи и импорт (габарит — вся связь), марки видов, области, линии, группы (их элементы и так на виде)
+        private static readonly HashSet<long> NotDrawing = new HashSet<long>(new[]
+        {
+            BuiltInCategory.OST_RvtLinks, BuiltInCategory.OST_Viewers, BuiltInCategory.OST_Elev, BuiltInCategory.OST_Cameras,
+            BuiltInCategory.OST_SectionBox, BuiltInCategory.OST_VolumeOfInterest, BuiltInCategory.OST_Levels, BuiltInCategory.OST_Grids,
+            BuiltInCategory.OST_CLines, BuiltInCategory.OST_ReferenceLines, BuiltInCategory.OST_Lines, BuiltInCategory.OST_SketchLines,
+            BuiltInCategory.OST_IOSModelGroups, BuiltInCategory.OST_Matchline,
+        }.Select(c => (long)c));
+
         private static XYZ ModelCenter(View view, out double[] model, Action<Element> seen)
         {
             model = null;
             var crop = view.CropBox;
             if (crop == null) return null;
             var toView = crop.Transform.Inverse;
+            var plan = view is ViewPlan;
+            // рамка, в которой считается чертёж: обрезка (если включена), на разрезах и узлах — и глубина вида
+            var lo = new XYZ(view.CropBoxActive ? crop.Min.X : double.MinValue, view.CropBoxActive ? crop.Min.Y : double.MinValue,
+                             plan ? double.MinValue : crop.Min.Z);
+            var hi = new XYZ(view.CropBoxActive ? crop.Max.X : double.MaxValue, view.CropBoxActive ? crop.Max.Y : double.MaxValue,
+                             plan ? double.MaxValue : crop.Max.Z);
+            var options = new Options { View = view };
             double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
             foreach (var e in new FilteredElementCollector(view.Document, view.Id).WhereElementIsNotElementType())
             {
-                if (e.ViewSpecific || e is DatumPlane || e.Category == null || e.Category.CategoryType != CategoryType.Model) continue;
+                if (e.ViewSpecific || e is DatumPlane || e is ImportInstance || e.Category == null || e.Category.CategoryType != CategoryType.Model ||
+                    NotDrawing.Contains(RevitCompat.Value(e.Category.Id))) continue;
                 BoundingBoxXYZ b;
                 try
                 {
@@ -348,20 +365,30 @@ namespace RASv2.BlockMirrorRotation.Revit
                     continue;
                 }
                 if (b == null) continue;
-                double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
+                var box = new Extent();
                 for (var i = 0; i < 8; i++)
+                    box.Add(toView.OfPoint(b.Transform.OfPoint(new XYZ((i & 1) == 0 ? b.Min.X : b.Max.X, (i & 2) == 0 ? b.Min.Y : b.Max.Y,
+                                                                       (i & 4) == 0 ? b.Min.Z : b.Max.Z))));
+                if (!box.Clamp(lo, hi)) continue;
+                // на разрезах габарит сложной плиты шире видимого (16.11.2026, разрез 4-4 Фм-1: Г-образная плита — чертёж уехал на
+                // 35 мм листа): по рёбрам геометрии в пределах рамки; арматура — по габариту, он и так точен
+                if (!plan && !(e is Rebar) && !(e is RebarInSystem))
                 {
-                    var q = toView.OfPoint(b.Transform.OfPoint(new XYZ((i & 1) == 0 ? b.Min.X : b.Max.X, (i & 2) == 0 ? b.Min.Y : b.Max.Y,
-                                                                        (i & 4) == 0 ? b.Min.Z : b.Max.Z)));
-                    x0 = Math.Min(x0, q.X); y0 = Math.Min(y0, q.Y); x1 = Math.Max(x1, q.X); y1 = Math.Max(y1, q.Y);
-                }
-                if (view.CropBoxActive)
-                {
-                    x0 = Math.Max(x0, crop.Min.X); y0 = Math.Max(y0, crop.Min.Y); x1 = Math.Min(x1, crop.Max.X); y1 = Math.Min(y1, crop.Max.Y);
-                    if (x0 > x1 || y0 > y1) continue;
+                    var edges = new Extent();
+                    try
+                    {
+                        var g = e.get_Geometry(options);
+                        if (g != null) Edges(g, toView, lo, hi, edges);
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException)
+                    {
+                        // геометрии нет — по габариту
+                    }
+                    if (edges.Any) box = edges;
+                    else if (e.Category.Id.Equals(new ElementId(BuiltInCategory.OST_StructuralFoundation)) || e is Floor || e is Wall) continue;
                 }
                 seen(e);
-                minX = Math.Min(minX, x0); minY = Math.Min(minY, y0); maxX = Math.Max(maxX, x1); maxY = Math.Max(maxY, y1);
+                minX = Math.Min(minX, box.X0); minY = Math.Min(minY, box.Y0); maxX = Math.Max(maxX, box.X1); maxY = Math.Max(maxY, box.Y1);
             }
             if (minX > maxX) return null;
             var center = crop.Transform.OfPoint(new XYZ((minX + maxX) / 2, (minY + maxY) / 2, (crop.Min.Z + crop.Max.Z) / 2));
@@ -377,6 +404,79 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
             model = new[] { r0, r1, u0, u1 };
             return center;
+        }
+
+        /// <summary>Габарит в осях рамки обрезки (X, Y) по точкам; Clamp — обрезать рамкой (с глубиной), пусто — false.</summary>
+        private sealed class Extent
+        {
+            public double X0 = double.MaxValue, Y0 = double.MaxValue, Z0 = double.MaxValue, X1 = double.MinValue, Y1 = double.MinValue, Z1 = double.MinValue;
+            public bool Any => X0 <= X1;
+
+            public void Add(XYZ p)
+            {
+                X0 = Math.Min(X0, p.X); Y0 = Math.Min(Y0, p.Y); Z0 = Math.Min(Z0, p.Z);
+                X1 = Math.Max(X1, p.X); Y1 = Math.Max(Y1, p.Y); Z1 = Math.Max(Z1, p.Z);
+            }
+
+            public bool Clamp(XYZ lo, XYZ hi)
+            {
+                X0 = Math.Max(X0, lo.X); Y0 = Math.Max(Y0, lo.Y); Z0 = Math.Max(Z0, lo.Z);
+                X1 = Math.Min(X1, hi.X); Y1 = Math.Min(Y1, hi.Y); Z1 = Math.Min(Z1, hi.Z);
+                return X0 <= X1 && Y0 <= Y1 && Z0 <= Z1;
+            }
+        }
+
+        /// <summary>Рёбра тел и линии геометрии — в осях рамки, каждый отрезок обрезан рамкой [lo, hi]; что осталось — в extent.</summary>
+        private static void Edges(GeometryElement g, Transform toView, XYZ lo, XYZ hi, Extent extent)
+        {
+            foreach (var o in g)
+            {
+                IList<XYZ> points = null;
+                switch (o)
+                {
+                    case Solid solid when solid.Edges.Size > 0:
+                        foreach (Edge edge in solid.Edges) Segments(edge.Tessellate(), toView, lo, hi, extent);
+                        break;
+                    case Curve curve when curve.IsBound:
+                        points = curve.Tessellate();
+                        break;
+                    case GeometryInstance instance:
+                        Edges(instance.GetInstanceGeometry(), toView, lo, hi, extent);
+                        break;
+                }
+                if (points != null) Segments(points, toView, lo, hi, extent);
+            }
+        }
+
+        private static void Segments(IList<XYZ> points, Transform toView, XYZ lo, XYZ hi, Extent extent)
+        {
+            for (var i = 0; i + 1 < points.Count; i++)
+            {
+                var a = toView.OfPoint(points[i]);
+                var d = toView.OfPoint(points[i + 1]) - a;
+                double t0 = 0, t1 = 1;
+                if (!Slab(a.X, d.X, lo.X, hi.X, ref t0, ref t1) || !Slab(a.Y, d.Y, lo.Y, hi.Y, ref t0, ref t1) ||
+                    !Slab(a.Z, d.Z, lo.Z, hi.Z, ref t0, ref t1)) continue;
+                extent.Add(a + d * t0);
+                extent.Add(a + d * t1);
+            }
+        }
+
+        /// <summary>Отрезок p + d·t внутри [lo, hi] по одной оси: сужает [t0, t1]; не пересекает — false.</summary>
+        private static bool Slab(double p, double d, double lo, double hi, ref double t0, ref double t1)
+        {
+            if (Math.Abs(d) < 1e-12) return p >= lo && p <= hi;
+            var ta = (lo - p) / d;
+            var tb = (hi - p) / d;
+            if (ta > tb)
+            {
+                var t = ta;
+                ta = tb;
+                tb = t;
+            }
+            t0 = Math.Max(t0, ta);
+            t1 = Math.Min(t1, tb);
+            return t0 <= t1;
         }
 
         /// <summary>

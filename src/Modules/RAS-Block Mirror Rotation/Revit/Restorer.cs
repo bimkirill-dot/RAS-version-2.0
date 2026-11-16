@@ -70,6 +70,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 progress?.Invoke(i);
                 RestoreView(snapshot.Views[i]);
             }
+            CheckViewports(snapshot);
             if (renameGrids) RenameGrids();
             return _report;
         }
@@ -172,9 +173,36 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// там же на листе, что до (разработчик, 13.11.2026: «секция зеркалится и центры видовых экранов смещаются»). Чертёж
         /// отражается на месте, а не уезжает.
         /// </summary>
-        private void Viewport(View view, ViewState s)
+        /// <summary>
+        /// Вторая проверка видов на листах — после всех видов, отдельной операцией: Revit может сдвинуть видовой экран после
+        /// записи вида (габариты оформления); сдвинул — вернуть ещё раз (16.11.2026, лист 6: разрез 4-4 «сдвиг 0 мм», а на листе
+        /// — уехал).
+        /// </summary>
+        private void CheckViewports(Snapshot snapshot)
         {
-            var head = $"вид на листе | {view.Name} | обрезка {view.CropBoxActive} | {s.AnchorWhat} | ";
+            try
+            {
+                using (var t = new Transaction(_doc, "RAS: виды на листах — на место"))
+                {
+                    t.Start();
+                    _doc.Regenerate();
+                    foreach (var state in snapshot.Views)
+                    {
+                        if (state.ViewportId == null || !(_doc.GetElement(state.Id) is View view)) continue;
+                        One(view, state.ViewportId, "видовой экран", () => Viewport(view, state, true));
+                    }
+                    t.Commit();
+                }
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                _report.Notes.Add("Вторая проверка видов на листах не прошла — " + ex.Message);
+            }
+        }
+
+        private void Viewport(View view, ViewState s, bool again = false)
+        {
+            var head = $"вид на листе{(again ? ", вторая проверка" : "")} | {view.Name} | обрезка {view.CropBoxActive} | {s.AnchorWhat} | ";
             if (s.ViewportId == null || s.Anchor == null || s.AnchorOnSheet == null)
             {
                 _report.Debug.Add(head + "место на листе не запомнено");
@@ -192,7 +220,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             // меньше 0,1 мм — на месте
             if (shift.GetLength() < 0.1 / 304.8) return;
             vp.SetBoxCenter(vp.GetBoxCenter() + shift);
-            _report.Viewports++;
+            if (!again) _report.Viewports++;
         }
 
         // ── оси и уровни ──
