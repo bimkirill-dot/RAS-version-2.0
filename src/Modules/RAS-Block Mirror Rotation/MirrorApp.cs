@@ -46,7 +46,12 @@ namespace RASv2.BlockMirrorRotation
             // снимки листов: какие листы и куда; не нужны — null
             public List<ElementId> ShotSheets;
             public string ShotsDir;
+            // предупреждения Revit при отражении: текст → сколько раз (окно предупреждений не показывается)
+            public readonly Dictionary<string, int> Warnings = new Dictionary<string, int>();
         }
+
+        // приложение, на чьи сбои подписаны на время ожидания «Отразить проект»; не подписаны — null
+        private Autodesk.Revit.ApplicationServices.Application _failuresApp;
 
         public void Start(IModuleContext context)
         {
@@ -159,11 +164,18 @@ namespace RASv2.BlockMirrorRotation
                 };
                 if (!(app.ActiveUIDocument.ActiveView is ViewPlan)) app.ActiveUIDocument.ActiveView = plan;
                 _context.Log.Info("Отразить блок: оформление запомнено (" + doc.Title + "), запускаю «Отразить проект» на виде «" + plan.Name + "»");
+                // окно предупреждений «Отразить проект» (733 на блоке) не закрывает операцию, пока человек его не закроет: модель
+                // уже отражена, а изменения нет — плагин ждал и не восстанавливал (16.11.2026, второй прогон Фм-1)
+                if (_failuresApp == null)
+                {
+                    _failuresApp = app.Application;
+                    _failuresApp.FailuresProcessing += OnFailures;
+                }
                 app.PostCommand(mirrorId);
             }
             catch (Exception ex)
             {
-                _pending = null;
+                Clear();
                 _context.Log.Error("Отразить блок: не запущено", ex);
                 TaskDialog.Show(Title, "Не получилось запустить — подробности в журнале плагина («О плагине» → «Показать журнал ошибок»).");
             }
@@ -192,6 +204,42 @@ namespace RASv2.BlockMirrorRotation
             return busy.Count == 0 ? null : string.Join(", ", busy.Take(5)) + (busy.Count > 5 ? " и ещё " + (busy.Count - 5) : "");
         }
 
+        /// <summary>Больше не ждём «Отразить проект»: забыть запомненное и отписаться от сбоев.</summary>
+        private void Clear()
+        {
+            _pending = null;
+            if (_failuresApp == null) return;
+            try
+            {
+                _failuresApp.FailuresProcessing -= OnFailures;
+            }
+            catch (Exception ex)
+            {
+                _context.Log.Error("Отразить блок: не отписался от сбоев Revit", ex);
+            }
+            _failuresApp = null;
+        }
+
+        /// <summary>
+        /// Пока ждём «Отразить проект»: предупреждения этого файла — в журнал и удалить (окно не показывается); ошибки — решает
+        /// человек в окне Revit (например, «Удалить арматуру» — не молча).
+        /// </summary>
+        private void OnFailures(object sender, FailuresProcessingEventArgs e)
+        {
+            var p = _pending;
+            if (p == null || p.Changed) return;
+            var fa = e.GetFailuresAccessor();
+            if (!fa.GetDocument().Equals(p.Doc)) return;
+            foreach (var m in fa.GetFailureMessages())
+            {
+                if (m.GetSeverity() != FailureSeverity.Warning) continue;
+                var text = (m.GetDescriptionText() ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+                p.Warnings.TryGetValue(text, out var n);
+                p.Warnings[text] = n + 1;
+                fa.DeleteWarning(m);
+            }
+        }
+
         private void OnChanged(object sender, DocumentChangedEventArgs e)
         {
             var p = _pending;
@@ -204,19 +252,19 @@ namespace RASv2.BlockMirrorRotation
             if (p == null) return;
             if (!p.Doc.IsValidObject)
             {
-                _pending = null;
+                Clear();
                 return;
             }
             if (!p.Changed)
             {
                 if (DateTime.Now - p.Posted > Wait)
                 {
-                    _pending = null;
+                    Clear();
                     _context.Log.Info("Отразить блок: «Отразить проект» так и не изменила модель — перестал ждать");
                 }
                 return;
             }
-            _pending = null;
+            Clear();
             Restore((UIApplication)sender, p);
         }
 
@@ -224,6 +272,11 @@ namespace RASv2.BlockMirrorRotation
         {
             var doc = p.Doc;
             var journal = new StringBuilder(p.Journal);
+            if (p.Warnings.Count > 0)
+            {
+                journal.AppendLine($"Предупреждения Revit при отражении — {p.Warnings.Values.Sum()} (окно не показано):");
+                foreach (var w in p.Warnings.OrderByDescending(w => w.Value).Take(15)) journal.AppendLine($"  · {w.Key} — {w.Value}");
+            }
             try
             {
                 var now = Snapshot.ModelPointsOf(doc, p.Snapshot.ModelPoints.Keys.ToList());
