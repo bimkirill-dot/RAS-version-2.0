@@ -48,6 +48,8 @@ namespace RASv2.BlockMirrorRotation
             public string ShotsDir;
             // предупреждения Revit при отражении: текст → сколько раз (окно предупреждений не показывается)
             public readonly Dictionary<string, int> Warnings = new Dictionary<string, int>();
+            // все сообщения Revit (и ошибки) с элементами — показать, где Revit удалил или не отразил
+            public readonly List<RevitFailure> Failures = new List<RevitFailure>();
         }
 
         // приложение, на чьи сбои подписаны на время ожидания «Отразить проект»; не подписаны — null
@@ -232,6 +234,7 @@ namespace RASv2.BlockMirrorRotation
             if (!fa.GetDocument().Equals(p.Doc)) return;
             foreach (var m in fa.GetFailureMessages())
             {
+                p.Failures.Add(RevitLosses.Of(m));
                 if (m.GetSeverity() != FailureSeverity.Warning) continue;
                 var text = (m.GetDescriptionText() ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
                 p.Warnings.TryGetValue(text, out var n);
@@ -324,6 +327,10 @@ namespace RASv2.BlockMirrorRotation
                 {
                     progress.Close();
                 }
+                RevitLosses.AddRows(doc, p.Snapshot, p.Failures, report);
+                Sheets(doc, report);
+                journal.AppendLine($"Revit при отражении (по его сообщениям): на видах листов удалил {report.RevitDeleted}, предупредил — элемент остался — " +
+                                   $"{report.RevitKept}; не на видах листов — {report.RevitElsewhere}");
                 journal.AppendLine($"Восстановлено: видов {report.Views} (не вышло {report.ViewsFailed}), видов возвращено на место листа {report.Viewports}, осей и уровней {report.Datums}, марок {report.Tags}, " +
                                    $"отметок {report.Spots} (как на листе {report.SpotsOnSheet}, оставлено прежних {report.SpotsKept}), размеров целы {report.Dimensions} " +
                                    $"(на прежнюю сторону листа {report.DimensionsMoved}, из них снаружи чертежа {report.DimensionsOutside}, оставлены у своих элементов {report.DimensionsMirrored}, " +
@@ -331,7 +338,7 @@ namespace RASv2.BlockMirrorRotation
                                    $"прочее на месте {report.Others}, осей переименовано {report.Renamed}; строк итога {report.Rows.Count + report.RowsDropped}");
                 if (p.ShotSheets != null) journal.AppendLine(Shots(app, doc, p.ShotSheets, Path.Combine(p.ShotsDir, "после"), "Снимки листов после восстановления"));
                 foreach (var n in report.Notes) journal.AppendLine("  · " + n);
-                foreach (var r in report.Rows) journal.AppendLine($"  {r.View} | {r.Element} | {r.Problem}");
+                foreach (var r in report.Rows) journal.AppendLine($"  {r.Sheet} | {r.View} | {r.Element} | {r.Problem}");
                 if (report.RowsDropped > 0) journal.AppendLine($"  … и ещё {report.RowsDropped} строк — не показаны");
                 var path = Save(journal);
                 if (path != null && report.Debug.Count > 0)
@@ -362,6 +369,25 @@ namespace RASv2.BlockMirrorRotation
                 TaskDialog.Show(Title, "Восстановление оформления прервалось — подробности в журнале плагина («О плагине» → «Показать журнал ошибок»). " +
                                        "Отражение осталось; отменить всё — Ctrl+Z.");
             }
+        }
+
+        /// <summary>Лист каждой строки итога (номер и имя); строки — по листам, затем по видам.</summary>
+        private static void Sheets(Document doc, Report report)
+        {
+            var sheets = new Dictionary<ElementId, string>();
+            foreach (var vp in new FilteredElementCollector(doc).OfClass(typeof(Viewport)).Cast<Viewport>())
+                if (doc.GetElement(vp.SheetId) is ViewSheet sheet) sheets[vp.ViewId] = sheet.SheetNumber + " · " + sheet.Name;
+            foreach (var r in report.Rows) r.Sheet = r.ViewId != null && sheets.TryGetValue(r.ViewId, out var s) ? s : "—";
+            report.Rows = report.Rows.OrderBy(r => r.Sheet, Comparer<string>.Create(NaturalCompare)).ThenBy(r => r.View).ToList();
+        }
+
+        /// <summary>«5 · …» раньше «10 · …»: числа в начале — по значению.</summary>
+        private static int NaturalCompare(string a, string b)
+        {
+            var na = new string(a.TakeWhile(char.IsDigit).ToArray());
+            var nb = new string(b.TakeWhile(char.IsDigit).ToArray());
+            if (na.Length > 0 && nb.Length > 0 && na != nb) return long.Parse(na).CompareTo(long.Parse(nb));
+            return string.Compare(a, b, StringComparison.CurrentCultureIgnoreCase);
         }
 
         /// <summary>Снимки листов в папку — с ходом; строка для журнала: сколько, куда, что не вышло.</summary>

@@ -12,6 +12,7 @@ namespace RASv2.BlockMirrorRotation.Revit
     internal sealed class ReportRow
     {
         public ElementId ViewId { get; set; }
+        public string Sheet { get; set; }
         public string View { get; set; }
         public ElementId ElementId { get; set; }
         public string Element { get; set; }
@@ -22,6 +23,8 @@ namespace RASv2.BlockMirrorRotation.Revit
     {
         public int Views, ViewsFailed, Viewports, Datums, Tags, Spots, SpotsOnSheet, SpotsKept, Dimensions, DimensionsMoved, DimensionsOutside, DimensionsMirrored,
                    DimensionsChanged, DimensionsRebuilt, Texts, Others, Renamed;
+        // что Revit сделал сам при отражении: удалил, оставил с предупреждением (на видах листов), не на видах листов
+        public int RevitDeleted, RevitKept, RevitElsewhere;
         public List<ReportRow> Rows = new List<ReportRow>();
         public List<string> Notes = new List<string>();
         /// <summary>Разбор по каждому размеру и отметке — отдельным файлом рядом с журналом (13.11.2026: «ничего не изменилось»).</summary>

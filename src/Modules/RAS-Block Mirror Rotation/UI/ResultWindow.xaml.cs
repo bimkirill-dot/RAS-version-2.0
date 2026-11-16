@@ -14,6 +14,7 @@ namespace RASv2.BlockMirrorRotation.UI
         /// <summary>Строка списка (для привязки — открытый класс).</summary>
         public sealed class Row
         {
+            public string Sheet { get; set; }
             public string View { get; set; }
             public string Element { get; set; }
             public string Problem { get; set; }
@@ -40,9 +41,13 @@ namespace RASv2.BlockMirrorRotation.UI
                            ", оставлены у своих элементов — " + report.DimensionsMirrored + ", значения изменились — " +
                            report.DimensionsChanged + "), построено заново — " + report.DimensionsRebuilt + ", текстов — " + report.Texts +
                            (report.Renamed > 0 ? ", осей переименовано — " + report.Renamed : "") + ".\n" +
+                           (report.RevitDeleted + report.RevitKept > 0
+                               ? "Revit сам при отражении: удалил на видах листов — " + report.RevitDeleted + ", предупредил (элемент остался) — " +
+                                 report.RevitKept + " — в списке ниже, по листам.\n"
+                               : "") +
                            (problems == 0 ? "Всё на месте — проверять листы не нужно." : "Требует внимания: " + problems +
                             (report.RowsDropped > 0 ? " (в списке — первые " + report.Rows.Count + ", все — в журнале)" : "") + ".");
-            Rows.ItemsSource = report.Rows.Select(r => new Row { View = r.View, Element = r.Element, Problem = r.Problem, ViewId = r.ViewId, ElementId = r.ElementId }).ToList();
+            Rows.ItemsSource = report.Rows.Select(r => new Row { Sheet = r.Sheet, View = r.View, Element = r.Element, Problem = r.Problem, ViewId = r.ViewId, ElementId = r.ElementId }).ToList();
             if (problems == 0)
             {
                 Rows.Visibility = System.Windows.Visibility.Collapsed;

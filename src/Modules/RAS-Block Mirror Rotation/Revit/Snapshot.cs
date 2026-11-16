@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Structure;
 using RASv2.Core;
 
 namespace RASv2.BlockMirrorRotation.Revit
@@ -104,6 +105,23 @@ namespace RASv2.BlockMirrorRotation.Revit
         public List<ViewState> Views = new List<ViewState>();
         public Dictionary<ElementId, XYZ> ModelPoints = new Dictionary<ElementId, XYZ>();
         public List<string> Skipped = new List<string>();
+        // элементы модели на видах листов до отражения: на каких видах, имя, основа арматуры — показать, что Revit удалил
+        // или не отразил (16.11.2026: «на каком листе и на каком виде произошли изменения»)
+        public Dictionary<ElementId, List<ElementId>> ModelViews = new Dictionary<ElementId, List<ElementId>>();
+        public Dictionary<ElementId, string> ModelNames = new Dictionary<ElementId, string>();
+        public Dictionary<ElementId, ElementId> Hosts = new Dictionary<ElementId, ElementId>();
+
+        private void Seen(Element e, ElementId view)
+        {
+            if (!ModelViews.TryGetValue(e.Id, out var list))
+            {
+                ModelViews[e.Id] = list = new List<ElementId>();
+                var mark = e.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString();
+                ModelNames[e.Id] = (e.Category?.Name ?? "элемент") + (string.IsNullOrWhiteSpace(mark) ? "" : ", марка " + mark) + " " + RevitCompat.Value(e.Id);
+                if (e is Rebar rebar) Hosts[e.Id] = rebar.GetHostId();
+            }
+            if (list.Count == 0 || list[list.Count - 1] != view) list.Add(view);
+        }
 
         private static readonly ViewType[] Kinds =
         {
@@ -133,7 +151,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 progress?.Invoke(i);
                 var v = CaptureView(doc, views[i], s.Skipped);
-                if (viewports.TryGetValue(views[i].Id, out var viewport)) Place(views[i], viewport, v, s.Skipped);
+                if (viewports.TryGetValue(views[i].Id, out var viewport)) Place(views[i], viewport, v, s);
                 s.Views.Add(v);
             }
             s.ModelPoints = ModelPointsOf(doc);
@@ -266,8 +284,9 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// модели нет — середина рамки обрезки. Середина рамки — не середина чертежа (16.11.2026, лист 5 Фм-1: рамка обрезки
         /// плана выше чертежа — план, отражённый вокруг неё, ушёл за верх листа, разрез 1-1 — вправо).
         /// </summary>
-        private static void Place(View view, Viewport viewport, ViewState v, List<string> skipped)
+        private static void Place(View view, Viewport viewport, ViewState v, Snapshot snap)
         {
+            var skipped = snap.Skipped;
             try
             {
                 XYZ anchor = null;
@@ -279,7 +298,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                                      (ends.Min(p => p.Z) + ends.Max(p => p.Z)) / 2);
                     what = "середина осей";
                 }
-                var center = ModelCenter(view, out v.Model);
+                var center = ModelCenter(view, out v.Model, e => snap.Seen(e, view.Id));
                 if (anchor == null)
                 {
                     anchor = center;
@@ -309,7 +328,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Середина элементов модели на виде — в осях вида (вправо, вверх), в пределах рамки обрезки, если она включена; глубина —
         /// середина рамки. Оформление (размеры, марки, виды) не учитывается: оно отражается по-своему. Модели нет — null.
         /// </summary>
-        private static XYZ ModelCenter(View view, out double[] model)
+        private static XYZ ModelCenter(View view, out double[] model, Action<Element> seen)
         {
             model = null;
             var crop = view.CropBox;
@@ -341,6 +360,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     x0 = Math.Max(x0, crop.Min.X); y0 = Math.Max(y0, crop.Min.Y); x1 = Math.Min(x1, crop.Max.X); y1 = Math.Min(y1, crop.Max.Y);
                     if (x0 > x1 || y0 > y1) continue;
                 }
+                seen(e);
                 minX = Math.Min(minX, x0); minY = Math.Min(minY, y0); maxX = Math.Max(maxX, x1); maxY = Math.Max(maxY, y1);
             }
             if (minX > maxX) return null;
