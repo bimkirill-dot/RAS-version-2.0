@@ -241,7 +241,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 return;
             }
             var shift = new XYZ(s.AnchorOnSheet.X - now.X, s.AnchorOnSheet.Y - now.Y, 0);
-            _report.Debug.Add(head + $"якорь {P(s.Anchor)} → {P(Map(s.Anchor))}; на листе было {P(s.AnchorOnSheet)}, стало {P(now)}; сдвиг {shift.GetLength() * 304.8:0.#} мм");
+            var right = view.RightDirection.CrossProduct(view.UpDirection).DotProduct(view.ViewDirection) > 0;
+            _report.Debug.Add(head + $"тройка вида {(right ? "правая" : "ЛЕВАЯ")}; якорь {P(s.Anchor)} → {P(Map(s.Anchor))}; на листе было {P(s.AnchorOnSheet)}, стало {P(now)}; сдвиг {shift.GetLength() * 304.8:0.#} мм");
             // меньше 0,1 мм — на месте
             if (shift.GetLength() < 0.1 / 304.8) return;
             vp.SetBoxCenter(vp.GetBoxCenter() + shift);
@@ -678,13 +679,16 @@ namespace RASv2.BlockMirrorRotation.Revit
             var across = normal.CrossProduct(along).Normalize();
             var reachMirrored = Reach(view, dim, across, origin);
             var reachKept = Reach(view, dim, across, origin + shift);
-            var info = $"сдвиг на прежнюю сторону {shift.GetLength() * mm:0.#} мм листа; до элементов: отражённый {reachMirrored * mm:0.#} мм, " +
-                       $"как на листе {reachKept * mm:0.#} мм";
-            // снаружи чертежа (за габаритом модели) — всегда как на листе: цепочки по краю плана и разреза (разработчик, 16.11.2026:
-            // «размеры, которые были снизу, должны остаться снизу»); правило «у своих элементов» — только внутри чертежа
+            // по каждой ссылке: дальше ли она от линии как на листе, чем от отражённой (больше чем на 5 мм листа). Большинство
+            // дальше — размер у своих элементов (отражённый): «250» у угла каркаса и «2700» у уступа после отражения на другой
+            // стороне чертежа — как на листе их выносные линии шли через весь план (17.11.2026, лист 7). Иначе — как на листе:
+            // цепочки по осям — у осей почти все ссылки, они остаются снизу («размеры снизу — снизу», 16.11.2026); правило
+            // «снаружи — всегда как на листе» (16.11) убрано — оно и увело «250»
+            var worse = Worse(view, dim, across, origin, origin + shift, 5 / mm, out var counted);
             var outside = Outside(state, s);
-            if (outside) info += "; снаружи чертежа";
-            if (!outside && reachKept * mm > reachMirrored * mm + 2)
+            var info = $"сдвиг на прежнюю сторону {shift.GetLength() * mm:0.#} мм листа; до элементов: отражённый {reachMirrored * mm:0.#} мм, " +
+                       $"как на листе {reachKept * mm:0.#} мм; ссылок дальше как на листе — {worse} из {counted}" + (outside ? "; снаружи чертежа" : "");
+            if (counted > 0 && worse * 2 > counted)
             {
                 _report.DimensionsMirrored++;
                 _report.Debug.Add(head + info + " — оставлен отражённым, у своих элементов");
@@ -790,6 +794,25 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
             return worst;
         }
+
+        /// <summary>Сколько ссылок от линии в kept дальше, чем от линии в mirrored, больше чем на tolerance; counted — сколько поняли.</summary>
+        private int Worse(View view, Dimension dim, XYZ across, XYZ mirrored, XYZ kept, double tolerance, out int counted)
+        {
+            var cm = mirrored.DotProduct(across);
+            var ck = kept.DotProduct(across);
+            var worse = 0;
+            counted = 0;
+            foreach (Reference r in dim.References)
+            {
+                var span = Span(view, r, across);
+                if (span == null) continue;
+                counted++;
+                if (Distance(ck, span) > Distance(cm, span) + tolerance) worse++;
+            }
+            return worse;
+        }
+
+        private static double Distance(double c, double[] span) => c < span[0] ? span[0] - c : c > span[1] ? c - span[1] : 0;
 
         /// <summary>Где элемент ссылки поперёк размерной линии: [от, до]; не понять — null.</summary>
         private double[] Span(View view, Reference r, XYZ across)
