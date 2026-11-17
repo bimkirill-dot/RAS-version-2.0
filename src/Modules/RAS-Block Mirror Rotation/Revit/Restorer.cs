@@ -25,6 +25,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                    DimensionsChanged, DimensionsRebuilt, Texts, Others, Renamed;
         // что Revit сделал сам при отражении: удалил, оставил с предупреждением (на видах листов), не на видах листов
         public int RevitDeleted, RevitKept, RevitElsewhere;
+        public int TagsMoved, Labels;
         public List<ReportRow> Rows = new List<ReportRow>();
         public List<string> Notes = new List<string>();
         /// <summary>Разбор по каждому размеру и отметке — отдельным файлом рядом с журналом (13.11.2026: «ничего не изменилось»).</summary>
@@ -127,7 +128,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                     foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(tag));
                     foreach (var text in state.Texts) One(view, text.Id, null, () => Text(view, text));
                     foreach (var spot in state.Spots) One(view, spot.Id, null, () => Spot(view, state, spot));
+                    _kept.Clear();
                     foreach (var dim in state.Dimensions) One(view, dim.Id, null, () => Dimension(view, state, dim));
+                    foreach (var tag in state.Tags) One(view, tag.Id, null, () => Clear(view, state, tag));
                     foreach (var other in state.Others) Other(view, state, other);
                     // вид на листе — последним: кружки и размеры меняют габариты вида, и Revit сдвигает видовой экран
                     // (13.11.2026: план Фм-1 на листе 5 ушёл за рамку — вид ставился первым, потом оси и размеры)
@@ -191,6 +194,12 @@ namespace RASv2.BlockMirrorRotation.Revit
                         if (state.ViewportId == null || !(_doc.GetElement(state.Id) is View view)) continue;
                         One(view, state.ViewportId, "видовой экран", () => Viewport(view, state, true));
                     }
+                    _doc.Regenerate();
+                    foreach (var state in snapshot.Views)
+                    {
+                        if (state.ViewportId == null || state.LabelMin == null || !(_doc.GetElement(state.Id) is View view)) continue;
+                        One(view, state.ViewportId, "заголовок вида", () => Label(view, state));
+                    }
                     t.Commit();
                 }
             }
@@ -198,6 +207,22 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 _report.Notes.Add("Вторая проверка видов на листах не прошла — " + ex.Message);
             }
+        }
+
+        /// <summary>
+        /// Заголовок вида — на прежнее место листа (17.11.2026: «заголовки видов уехали»): его место Revit держит от рамки
+        /// видового экрана, а рамка после отражения другая (оформление по-другому выступает за чертёж).
+        /// </summary>
+        private void Label(View view, ViewState s)
+        {
+            if (!(_doc.GetElement(s.ViewportId) is Viewport vp)) return;
+            var now = vp.GetLabelOutline()?.MinimumPoint;
+            if (now == null) return;
+            var shift = new XYZ(s.LabelMin.X - now.X, s.LabelMin.Y - now.Y, 0);
+            _report.Debug.Add($"заголовок вида | {view.Name} | было {P(s.LabelMin)}, стало {P(now)}; сдвиг {shift.GetLength() * 304.8:0.#} мм");
+            if (shift.GetLength() < 0.1 / 304.8) return;
+            vp.LabelOffset += shift;
+            _report.Labels++;
         }
 
         private void Viewport(View view, ViewState s, bool again = false)
@@ -476,7 +501,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// (13.11.2026: 1519 отметок «ElementId cannot be deleted», на листах оставались неотражённые).
         /// </summary>
         /// <returns>null — удалена, «скрыта», иначе — почему не вышло.</returns>
-        private string DeleteOld(View view, SpotDimension old, ElementId id)
+        private string DeleteOld(View view, Element old, ElementId id)
         {
             string first;
             try
@@ -547,7 +572,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             string why = null;
             if (dim == null) why = "пропал";
             else if (dim.References.Size < s.References.Count) why = "пропали сегменты";
-            else if (HasZero(dim)) why = "нулевые сегменты";
+            else if (Zeros(dim) > Zeros(s.Values)) why = "нулевые сегменты";
             if (why == null)
             {
                 Place(view, state, dim, s);
@@ -583,11 +608,11 @@ namespace RASv2.BlockMirrorRotation.Revit
             var line = Line.CreateBound(origin - direction, origin + direction);
             var type = _doc.GetElement(s.TypeId) as DimensionType;
             var created = Create(view, line, refs, type);
-            if (created != null && HasZero(created))
+            if (created != null && Zeros(created) > Zeros(s.Values))
             {
                 // нули — убрать ссылки, совпавшие с предыдущей (ссылки нового размера идут по порядку вдоль линии)
                 var values = Segments(created);
-                var keep = ZeroSegments.Keep(values, Eps);
+                var keep = ZeroSegments.Keep(values, Zero);
                 var filtered = new ReferenceArray();
                 var all = created.References;
                 foreach (var i in keep) filtered.Append(all.get_Item(i));
@@ -599,7 +624,20 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Add(view, s.Id, name, why + " — Revit не построил размер заново, оставлен как есть");
                 return;
             }
-            if (dim != null && _doc.GetElement(dim.Id) != null) _doc.Delete(dim.Id);
+            if (dim != null && _doc.GetElement(dim.Id) != null)
+            {
+                // прежний не удалялся («ElementId cannot be deleted») — новый оставался поверх: две цепочки друг на друге, нули и
+                // наложенные цифры (17.11.2026, лист 6 Фм-1)
+                var how = DeleteOld(view, dim, dim.Id);
+                if (how == "скрыта")
+                    _report.Add(view, s.Id, name, why + " — прежний не удалить, скрыт на виде; поставлен новый");
+                else if (how != null)
+                {
+                    _doc.Delete(created.Id);
+                    _report.Add(view, s.Id, name, why + " — прежний не удалить и не скрыть (" + how + "), оставлен как есть");
+                    return;
+                }
+            }
             CopyTexts(created, s);
             _report.DimensionsRebuilt++;
             if (lost > 0)
@@ -657,8 +695,62 @@ namespace RASv2.BlockMirrorRotation.Revit
             ElementTransformUtils.MoveElement(_doc, dim.Id, shift);
             if (pinned) dim.Pinned = true;
             _report.DimensionsMoved++;
-            if (outside) _report.DimensionsOutside++;
+            if (outside)
+            {
+                _report.DimensionsOutside++;
+                Remember(view, state, origin + shift, along);
+            }
             _report.Debug.Add(head + info + " — как на листе");
+        }
+
+        // линии размеров снаружи чертежа, оставленных как на листе, — у текущего вида: вертикальные (x) и горизонтальные (y)
+        // относительно якоря после отражения
+        private readonly List<KeyValuePair<bool, double>> _kept = new List<KeyValuePair<bool, double>>();
+
+        private void Remember(View view, ViewState state, XYZ point, XYZ along)
+        {
+            if (state.Anchor == null) return;
+            var rel = point - Map(state.Anchor);
+            if (Math.Abs(along.DotProduct(view.UpDirection)) > 0.9) _kept.Add(new KeyValuePair<bool, double>(true, rel.DotProduct(view.RightDirection)));
+            else if (Math.Abs(along.DotProduct(view.RightDirection)) > 0.9) _kept.Add(new KeyValuePair<bool, double>(false, rel.DotProduct(view.UpDirection)));
+        }
+
+        /// <summary>
+        /// Марка снаружи чертежа, отражённая вместе с элементом, не должна лечь на размеры, оставленные на той стороне как на
+        /// листе (17.11.2026, разрез 4-4 Фм-1: «Кр3 ш.400» справа отразилась влево — на «1320»): голова марки — за крайнюю
+        /// линию этих размеров, выноска остаётся у элемента. Только марки с выноской.
+        /// </summary>
+        private void Clear(View view, ViewState state, TagState s)
+        {
+            if (_kept.Count == 0 || !s.HasLeader || state.Model == null || state.Anchor == null || state.Right == null) return;
+            var tag = _doc.GetElement(s.Id) as IndependentTag;
+            if (tag == null || !tag.HasLeader) return;
+            var a = state.Anchor;
+            // габарит чертежа относительно якоря (до отражения; после — тот же: чертёж отражён вокруг якоря)
+            double x0 = state.Model[0] - a.DotProduct(state.Right), x1 = state.Model[1] - a.DotProduct(state.Right);
+            double y0 = state.Model[2] - a.DotProduct(state.Up), y1 = state.Model[3] - a.DotProduct(state.Up);
+            var rel = tag.TagHeadPosition - Map(a);
+            var hx = rel.DotProduct(view.RightDirection);
+            var hy = rel.DotProduct(view.UpDirection);
+            var scale = Math.Max(1, view.Scale);
+            // зазор — 3 мм листа плюс ширина текста марки (по числу знаков, 2,5 мм шрифт)
+            var text = tag.TagText ?? "";
+            var width = text.Split('\n').Max(l => l.Length) * 0.7 * 2.5;
+            var gap = (3 + width) / 304.8 * scale;
+            double move = 0;
+            XYZ dir = null;
+            var left = _kept.Where(k => k.Key && k.Value < x0).Select(k => k.Value).ToList();
+            var right = _kept.Where(k => k.Key && k.Value > x1).Select(k => k.Value).ToList();
+            var below = _kept.Where(k => !k.Key && k.Value < y0).Select(k => k.Value).ToList();
+            var above = _kept.Where(k => !k.Key && k.Value > y1).Select(k => k.Value).ToList();
+            if (hx < x0 && left.Count > 0 && hx > left.Min() - gap) { move = left.Min() - gap - hx; dir = view.RightDirection; }
+            else if (hx > x1 && right.Count > 0 && hx < right.Max() + gap) { move = right.Max() + gap - hx; dir = view.RightDirection; }
+            else if (hy < y0 && below.Count > 0 && hy > below.Min() - gap) { move = below.Min() - gap - hy; dir = view.UpDirection; }
+            else if (hy > y1 && above.Count > 0 && hy < above.Max() + gap) { move = above.Max() + gap - hy; dir = view.UpDirection; }
+            if (dir == null) return;
+            tag.TagHeadPosition += dir * move;
+            _report.TagsMoved++;
+            _report.Debug.Add($"марка | {view.Name} | {RevitCompat.Value(s.Id)} | «{text.Replace("\n", " ")}» | за размеры снаружи чертежа на {Math.Abs(move) * 304.8 / scale:0.#} мм листа");
         }
 
         /// <summary>Размерная линия до отражения — за габаритом модели на виде (поперёк линии); габарита нет — нет.</summary>
@@ -804,7 +896,12 @@ namespace RASv2.BlockMirrorRotation.Revit
             return values;
         }
 
-        private static bool HasZero(Dimension dim) => ZeroSegments.Any(Segments(dim), Eps);
+        // нулевой сегмент — меньше 0,5 мм: Revit показывает его как «0» (16.11.2026, цепочки Фм-1: «появляются нулевые размеры»)
+        private const double Zero = 0.5 / 304.8;
+
+        private static int Zeros(Dimension dim) => Zeros(Segments(dim));
+
+        private static int Zeros(IEnumerable<double> values) => values.Count(v => v < Zero);
 
         private static void CopyTexts(Dimension dim, DimensionState s)
         {
