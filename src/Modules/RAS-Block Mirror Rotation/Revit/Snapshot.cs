@@ -112,6 +112,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         public Dictionary<ElementId, List<ElementId>> ModelViews = new Dictionary<ElementId, List<ElementId>>();
         public Dictionary<ElementId, string> ModelNames = new Dictionary<ElementId, string>();
         public Dictionary<ElementId, ElementId> Hosts = new Dictionary<ElementId, ElementId>();
+        // концы линий разрезов до отражения (по рамке обрезки разреза), в модели — какой конец выступал за чертёж плана
+        public Dictionary<ElementId, XYZ[]> SectionEnds = new Dictionary<ElementId, XYZ[]>();
 
         private void Seen(Element e, ElementId view)
         {
@@ -157,6 +159,18 @@ namespace RASv2.BlockMirrorRotation.Revit
                 s.Views.Add(v);
             }
             s.ModelPoints = ModelPointsOf(doc);
+            foreach (var section in new FilteredElementCollector(doc).OfClass(typeof(ViewSection)).Cast<ViewSection>())
+            {
+                if (section.IsTemplate || section.ViewType != ViewType.Section || !section.CropBoxActive) continue;
+                try
+                {
+                    s.SectionEnds[section.Id] = SectionEndsOf(section);
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // рамки нет — линию разреза не трогаем
+                }
+            }
             return s;
         }
 
@@ -487,6 +501,13 @@ namespace RASv2.BlockMirrorRotation.Revit
             t0 = Math.Max(t0, ta);
             t1 = Math.Min(t1, tb);
             return t0 <= t1;
+        }
+
+        /// <summary>Концы линии разреза на плане: начало и конец рамки обрезки разреза вдоль его «вправо».</summary>
+        public static XYZ[] SectionEndsOf(ViewSection section)
+        {
+            var b = section.CropBox;
+            return new[] { b.Transform.OfPoint(new XYZ(b.Min.X, 0, 0)), b.Transform.OfPoint(new XYZ(b.Max.X, 0, 0)) };
         }
 
         /// <summary>

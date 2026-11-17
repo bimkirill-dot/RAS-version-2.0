@@ -331,7 +331,7 @@ namespace RASv2.BlockMirrorRotation
                 Sheets(doc, report);
                 journal.AppendLine($"Revit при отражении (по его сообщениям): на видах листов удалил {report.RevitDeleted}, предупредил — элемент остался — " +
                                    $"{report.RevitKept}; не на видах листов — {report.RevitElsewhere}");
-                journal.AppendLine($"Восстановлено: видов {report.Views} (не вышло {report.ViewsFailed}), видов возвращено на место листа {report.Viewports}, заголовков видов {report.Labels}, марок отодвинуто от размеров {report.TagsMoved}, осей и уровней {report.Datums}, марок {report.Tags}, " +
+                journal.AppendLine($"Восстановлено: видов {report.Views} (не вышло {report.ViewsFailed}), видов возвращено на место листа {report.Viewports}, заголовков видов {report.Labels}, марок отодвинуто от размеров {report.TagsMoved}, линий разрезов подогнано {report.Sections}, осей и уровней {report.Datums}, марок {report.Tags}, " +
                                    $"отметок {report.Spots} (как на листе {report.SpotsOnSheet}, оставлено прежних {report.SpotsKept}), размеров целы {report.Dimensions} " +
                                    $"(на прежнюю сторону листа {report.DimensionsMoved}, из них снаружи чертежа {report.DimensionsOutside}, оставлены у своих элементов {report.DimensionsMirrored}, " +
                                    $"значения изменились {report.DimensionsChanged}), построено заново {report.DimensionsRebuilt}, текстов {report.Texts}, " +
