@@ -233,9 +233,9 @@
                                         ToolTip="Выделить все модели, что видны в таблице; галочка у одной из выделенных — у всех" />
                                 <Grid>
                                     <!-- подсказка — пока поле пустое и не в фокусе -->
-                                    <TextBox x:Name="ModelsSearch" TextChanged="ModelsSearch_Changed" GotKeyboardFocus="ModelsSearch_Changed"
+                                    <TextBox x:Name="ModelsSearch" ToolTip="Ищет в имени модели, имени NWC и блоке" TextChanged="ModelsSearch_Changed" GotKeyboardFocus="ModelsSearch_Changed"
                                              LostKeyboardFocus="ModelsSearch_Changed" Padding="4,2,24,2" />
-                                    <TextBlock x:Name="ModelsSearchHint" Text="Поиск: модель, имя NWC, блок" Foreground="{DynamicResource Muted}"
+                                    <TextBlock x:Name="ModelsSearchHint" Text="Поиск" Foreground="{DynamicResource Muted}"
                                                Margin="9,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
                                     <Button x:Name="ModelsSearchClear" Style="{StaticResource IconButton}" Content="&#xE711;" FontSize="10" Width="22" Height="20"
                                             HorizontalAlignment="Right" Margin="0,0,2,0" Visibility="Collapsed" ToolTip="Очистить" Click="ModelsSearchClear_Click" />
