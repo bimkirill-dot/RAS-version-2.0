@@ -184,8 +184,6 @@ namespace RASv2.ClashAnalysis.UI
         /// где модель есть (ExportNodes.SetModelsOff).
         /// </summary>
         private readonly Dictionary<string, bool> _pendingOff = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        /// <summary>Выбранные метки отделов над таблицей.</summary>
-        private readonly HashSet<string> _deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // даты изменения моделей — на время работы Revit (по пути)
         private static readonly Dictionary<string, DateTime> KnownDates = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly List<FormatItem> _formats = ExportNodes.ReportFormatNames.Select(n => new FormatItem { Name = n }).ToList();
@@ -420,25 +418,22 @@ namespace RASv2.ClashAnalysis.UI
             ModelsShow.Visibility = Visibility.Collapsed;
             // своя таблица — видна и пустой («+» — в ней); от строки выше и пустая — не нужна
             ModelsPanel.Visibility = sorted.Count > 0 || _modelsOwn ? Visibility.Visible : Visibility.Collapsed;
-            ShowDeps();
             ShowFiltered();
             UpdateExamples();
         }
 
         // ── поиск и отборы таблицы моделей (разработчик, 18.11.2026) ──
 
-        /// <summary>Видимые строки — по поиску, «Только отключённые» и меткам отделов; выделение остаётся у тех, что видны.</summary>
+        /// <summary>Видимые строки — по поиску и «Только отключённые»; выделение остаётся у тех, что видны.</summary>
         private void ShowFiltered()
         {
             var query = (ModelsSearch.Text ?? "").Trim();
             var onlyOff = ModelsOnlyOff.IsChecked == true;
-            var codes = _common.Departments.Select(d => d.Department).ToList();
             var kept = new HashSet<ModelRow>(ModelsList.SelectedItems.OfType<ModelRow>());
             // без замены букв: «AR» латиницей — не «АР» (разработчик, 18.11.2026); регистр не важен
             bool Has(string text) => !string.IsNullOrEmpty(text) && text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
             _visibleRows = _shownRows.Where(r =>
                 (!onlyOff || r.Model.Off)
-                && (_deps.Count == 0 || _deps.Contains(ExportNames.Department(r.Path, codes)))
                 && (query.Length == 0 || Has(r.DisplayName) || Has(r.NwcName) || Has(r.Block))).ToList();
             ModelsList.ItemsSource = null;
             ModelsList.ItemsSource = _visibleRows;
@@ -451,34 +446,6 @@ namespace RASv2.ClashAnalysis.UI
             ModelsSelectAll.IsEnabled = _visibleRows.Count > 0;
             ShowSortHeads();
             if (filtered) SortName.Content = ((string)SortName.Content).Replace("Модель (" + _shownRows.Count + ")", "Модель (" + _visibleRows.Count + " из " + _shownRows.Count + ")");
-        }
-
-        /// <summary>Метки отделов — те, что есть у моделей таблицы (коды — из шестерёнки); выбранные остаются выбранными.</summary>
-        private void ShowDeps()
-        {
-            var codes = _common.Departments.Select(d => d.Department).Where(c => !string.IsNullOrWhiteSpace(c)).ToList();
-            var present = new HashSet<string>(_shownRows.Select(r => ExportNames.Department(r.Path, codes)), StringComparer.OrdinalIgnoreCase);
-            var shown = codes.Where(present.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            _deps.RemoveWhere(d => !shown.Contains(d, StringComparer.OrdinalIgnoreCase));
-            ModelsDeps.Children.Clear();
-            foreach (var code in shown)
-            {
-                var chip = new System.Windows.Controls.Primitives.ToggleButton
-                {
-                    Content = code, Tag = code, IsChecked = _deps.Contains(code), Style = (Style)FindResource("DepChip"),
-                };
-                chip.Click += DepChip_Click;
-                ModelsDeps.Children.Add(chip);
-            }
-        }
-
-        private void DepChip_Click(object sender, RoutedEventArgs e)
-        {
-            var chip = (System.Windows.Controls.Primitives.ToggleButton)sender;
-            var code = (string)chip.Tag;
-            if (chip.IsChecked == true) _deps.Add(code);
-            else _deps.Remove(code);
-            ShowFiltered();
         }
 
         private void ModelsSearch_Changed(object sender, RoutedEventArgs e)

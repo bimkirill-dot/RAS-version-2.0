@@ -112,33 +112,6 @@
             <Setter Property="FontSize" Value="12" />
             <Setter Property="ToolTip" Value="Вставить в строку" />
         </Style>
-        <!-- метка отдела над таблицей моделей — быстрый отбор (разработчик, 18.11.2026) -->
-        <Style x:Key="DepChip" TargetType="ToggleButton">
-            <Setter Property="Margin" Value="0,0,6,0" />
-            <Setter Property="Padding" Value="9,1" />
-            <Setter Property="FontSize" Value="12" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Foreground" Value="{DynamicResource Fg}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ToggleButton">
-                        <Border x:Name="Bd" Background="Transparent" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Hover}" />
-                            </Trigger>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Hover}" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
         <!-- «Открыть папку» — внутри поля пути справа, и у пути от строки выше (разработчик, 18.11.2026) -->
         <Style x:Key="OpenFolder" TargetType="Button" BasedOn="{StaticResource IconButton}">
             <Setter Property="HorizontalAlignment" Value="Right" />
@@ -249,8 +222,8 @@
                 <Border x:Name="ModelsPanel" Background="{DynamicResource Row}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
                         CornerRadius="4" Padding="4" Margin="0,0,0,8">
                     <DockPanel>
-                        <!-- поиск, «Выделить все» / «Снять выделение», «Только отключённые», отделы (разработчик, 18.11.2026: «вбиваю AR —
-                             остаются только AR, выделяю все и отключаю галочки») -->
+                        <!-- поиск, «Выделить все» / «Снять выделение», «Только отключённые» (разработчик, 18.11.2026: «вбиваю AR — остаются
+                             только AR, выделяю все и отключаю галочки»; метки отделов убраны в тот же день) -->
                         <StackPanel DockPanel.Dock="Top" Margin="9,4,3,6">
                             <DockPanel>
                                 <Button x:Name="ModelsUnselect" DockPanel.Dock="Right" Style="{StaticResource SideLink}" Margin="12,0,0,0"
@@ -268,12 +241,8 @@
                                             HorizontalAlignment="Right" Margin="0,0,2,0" Visibility="Collapsed" ToolTip="Очистить" Click="ModelsSearchClear_Click" />
                                 </Grid>
                             </DockPanel>
-                            <WrapPanel Margin="0,6,0,0">
-                                <CheckBox x:Name="ModelsOnlyOff" Content="Только отключённые" VerticalAlignment="Center" Margin="0,0,14,0"
-                                          Checked="ModelsFilter_Changed" Unchecked="ModelsFilter_Changed" />
-                                <WrapPanel x:Name="ModelsDeps" VerticalAlignment="Center"
-                                           ToolTip="Отдел из имени модели (коды — в шестерёнке); выбрано несколько — модели любого из них" />
-                            </WrapPanel>
+                            <CheckBox x:Name="ModelsOnlyOff" Content="Только отключённые" HorizontalAlignment="Left" Margin="0,6,0,0"
+                                      Checked="ModelsFilter_Changed" Unchecked="ModelsFilter_Changed" />
                         </StackPanel>
                         <Grid DockPanel.Dock="Top" Margin="9,2,3,4">
                             <Grid.ColumnDefinitions>
