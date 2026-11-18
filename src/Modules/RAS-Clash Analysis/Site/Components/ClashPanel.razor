@@ -98,13 +98,24 @@
                             }
                             <span class="rel-axes" title="@rel.GridLocation">@rel.GridLocation</span>
                             @* статус — прямо в строке (разработчик, 18.11.2026: «чтобы прям в этом окошке статусы менялись») *@
-                            <span class="badge rel-state @Fmt.StateClass(rel.State)" title="Сменить статус">
-                                <select value="@((int)rel.State)" aria-label="Статус @rel.Name" @onchange="e => SetRelated(rid, e)">
-                                    @foreach (var (s, title, _) in Buttons)
-                                    {
-                                        <option value="@((int)s)" selected="@(s == rel.State)">@title</option>
-                                    }
-                                </select>
+                            @* своё меню, а не выпадающий список Windows (разработчик, 18.11.2026: «что с этим окошком, сделай нормальным») *@
+                            <span class="rel-state-wrap">
+                                <button class="badge rel-state @Fmt.StateClass(rel.State)" title="Сменить статус" aria-haspopup="menu"
+                                        @onclick="() => _menuFor = _menuFor == rid ? null : rid">@Fmt.State(rel.State)<span class="caret">▾</span></button>
+                                @if (_menuFor == rid)
+                                {
+                                    <div class="facet-backdrop" @onclick="() => _menuFor = null"></div>
+                                    <div class="rel-menu" role="menu">
+                                        @foreach (var (s, title, _) in Buttons)
+                                        {
+                                            var st = s;
+                                            <button class="rel-menu-item" role="menuitem" @onclick="() => SetRelated(rid, st)">
+                                                <span class="badge @Fmt.StateClass(st)">@title</span>
+                                                @if (st == rel.State) { <span class="check">✓</span> }
+                                            </button>
+                                        }
+                                    </div>
+                                }
                             </span>
                         </li>
                     }
@@ -248,11 +259,15 @@
     /// <summary>Связанные, у которых статус не тот.</summary>
     private List<RelatedView> Others(ClashState state) => _card.Related.Where(r => r.State != state).ToList();
 
+    /// <summary>Связанная, у которой открыто меню статуса; null — закрыто.</summary>
+    private long? _menuFor;
+
     /// <summary>Статус одной связанной — из её строки; список проекта обновить, к следующей не переходить.</summary>
-    private async Task SetRelated(long id, ChangeEventArgs e)
+    private async Task SetRelated(long id, ClashState state)
     {
-        if (!int.TryParse(e.Value?.ToString(), out var value) || !Enum.IsDefined(typeof(ClashState), value)) return;
-        Store.SetState(new[] { id }, (ClashState)value, null, null);
+        _menuFor = null;
+        if (_card.Related.FirstOrDefault(r => r.Id == id)?.State == state) return;
+        Store.SetState(new[] { id }, state, null, null);
         _card = Store.Card(ClashId);
         if (_offer != null && Others(_offer.Value).Count == 0) _offer = null;
         await Changed.InvokeAsync(null);
@@ -348,6 +363,7 @@
         _copied = -1;
         _offer = null;
         _offerComment = null;
+        _menuFor = null;
         _card = Store.Card(ClashId);
         _category = _card != null && Store.CategoryMap().TryGetValue(Logic.TestCategories.Key(_card.TestName), out var c)
             ? (c.Category, c.Subcategory, c.Color, c.SubColor) : default;

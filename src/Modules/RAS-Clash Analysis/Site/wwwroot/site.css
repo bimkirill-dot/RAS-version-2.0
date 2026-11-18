@@ -804,14 +804,19 @@ table.facts2 td { width: 25%; word-break: break-word; }
 .cc-related .rel-offer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin: 6px 0 4px;
                          padding: 6px 8px; border-radius: 6px; background: var(--accent-bg); font-weight: 600; }
 .cc-related .rel-offer-buttons { display: flex; gap: 6px; }
-/* статус связанной — плашка с выпадающим списком */
-.cc-related .rel-state { position: relative; padding-right: 6px; cursor: pointer; }
+/* статус связанной — плашка, по щелчку — своё меню (как у отборов) */
+.cc-related .rel-state-wrap { position: relative; flex: none; }
+.cc-related .rel-state { border: none; font-family: inherit; font-size: 12px; cursor: pointer; }
 .cc-related .rel-state:hover { box-shadow: 0 0 0 1px currentColor; }
-.cc-related .rel-state select { appearance: none; -webkit-appearance: none; border: none; background: none; color: inherit; font: inherit;
-                                padding: 0 14px 0 0; margin: 0; height: 16px; min-height: 0; line-height: 16px; font-size: 12px; cursor: pointer; outline: none; }
-.cc-related .rel-state::after { content: "▾"; position: absolute; right: 7px; font-size: 10px; pointer-events: none; }
-.cc-related .rel-state option { color: var(--text); background: var(--panel); }
-.cc-related ul { list-style: none; margin: 4px 0 2px; padding: 0; max-height: 140px; overflow: auto; }
+.cc-related .rel-state .caret { margin-left: 2px; font-size: 9px; opacity: .7; }
+.cc-related .rel-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 21; min-width: 150px; padding: 4px;
+                        display: flex; flex-direction: column; gap: 2px;
+                        background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
+.cc-related .rel-menu-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 6px; border: none; border-radius: 4px;
+                             background: none; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
+.cc-related .rel-menu-item:hover { background: var(--row-hover); }
+.cc-related .rel-menu-item .check { color: var(--accent); font-size: 12px; }
+.cc-related ul { list-style: none; margin: 4px 0 2px; padding: 0; }
 .cc-related li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
 .cc-related .rel-name { font: inherit; padding: 0; border: none; background: none; color: var(--accent); cursor: pointer; white-space: nowrap; }
 .cc-related .rel-name:hover { text-decoration: underline; }
