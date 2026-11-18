@@ -241,8 +241,14 @@
                                             HorizontalAlignment="Right" Margin="0,0,2,0" Visibility="Collapsed" ToolTip="Очистить" Click="ModelsSearchClear_Click" />
                                 </Grid>
                             </DockPanel>
-                            <CheckBox x:Name="ModelsOnlyOff" Content="Только отключённые" HorizontalAlignment="Left" Margin="0,6,0,0"
-                                      Checked="ModelsFilter_Changed" Unchecked="ModelsFilter_Changed" />
+                            <!-- итог «72 модели · 6 откл.» — справа от «Только отключённые», не в шапке столбца (разработчик, 18.11.2026:
+                                 в шапке налезал на «Имя NWC») -->
+                            <DockPanel Margin="0,6,0,0">
+                                <TextBlock x:Name="ModelsTotal" DockPanel.Dock="Right" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"
+                                           Margin="12,0,2,0" />
+                                <CheckBox x:Name="ModelsOnlyOff" Content="Только отключённые" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                          Checked="ModelsFilter_Changed" Unchecked="ModelsFilter_Changed" />
+                            </DockPanel>
                         </StackPanel>
                         <Grid DockPanel.Dock="Top" Margin="9,2,3,4">
                             <Grid.ColumnDefinitions>

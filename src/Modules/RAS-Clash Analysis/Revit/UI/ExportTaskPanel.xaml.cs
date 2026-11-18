@@ -451,13 +451,17 @@ namespace RASv2.ClashAnalysis.UI
         }
 
         /// <summary>
-        /// «Модель (12 · 2 откл.)» — сколько отключено, видно без отбора (разработчик, 18.11.2026); найдено не всё — «2 из 12».
+        /// Итог над таблицей: «72 модели · 6 откл.», найдено не всё — «2 из 72 моделей · 6 откл.» (разработчик, 18.11.2026: вынесен
+        /// из шапки столбца «Модель»).
         /// </summary>
-        private string ModelsHead()
+        private void ShowTotal()
         {
+            var n = _shownRows.Count;
             var off = _shownRows.Count(r => r.Model.Off);
-            return "Модель (" + (_visibleRows.Count != _shownRows.Count ? _visibleRows.Count + " из " : "") + _shownRows.Count
-                   + (off > 0 ? " · " + off + " откл." : "") + ")";
+            var found = _visibleRows.Count != n;
+            ModelsTotal.Text = (found ? _visibleRows.Count + " из " + n + " " + ExportTask.Word(n, "модели", "моделей", "моделей")
+                                      : n + " " + ExportTask.ModelsWord(n))
+                               + (off > 0 ? " · " + off + " откл." : "");
         }
 
         private void ModelsSearch_Changed(object sender, RoutedEventArgs e)
@@ -555,7 +559,8 @@ namespace RASv2.ClashAnalysis.UI
         /// <summary>Заголовки таблицы моделей: стрелка — у столбца, по которому порядок.</summary>
         private void ShowSortHeads()
         {
-            foreach (var (b, name) in new[] { (SortName, ModelsHead()), (SortNwc, "Имя NWC"), (SortBlock, "Блок"), (SortSub, "Подзадача"), (SortPath, "Путь"), (SortDate, "Изменена") })
+            ShowTotal();
+            foreach (var (b, name) in new[] { (SortName, "Модель"), (SortNwc, "Имя NWC"), (SortBlock, "Блок"), (SortSub, "Подзадача"), (SortPath, "Путь"), (SortDate, "Изменена") })
                 b.Content = name + ((string)b.Tag == _sortKey ? (_sortDown ? " ↓" : " ↑") : "");
         }
 
