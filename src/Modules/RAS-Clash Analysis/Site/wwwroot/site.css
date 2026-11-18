@@ -804,6 +804,13 @@ table.facts2 td { width: 25%; word-break: break-word; }
 .cc-related .rel-offer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin: 6px 0 4px;
                          padding: 6px 8px; border-radius: 6px; background: var(--accent-bg); font-weight: 600; }
 .cc-related .rel-offer-buttons { display: flex; gap: 6px; }
+/* статус связанной — плашка с выпадающим списком */
+.cc-related .rel-state { position: relative; padding-right: 6px; cursor: pointer; }
+.cc-related .rel-state:hover { box-shadow: 0 0 0 1px currentColor; }
+.cc-related .rel-state select { appearance: none; -webkit-appearance: none; border: none; background: none; color: inherit; font: inherit;
+                                padding: 0 14px 0 0; margin: 0; height: 16px; min-height: 0; line-height: 16px; font-size: 12px; cursor: pointer; outline: none; }
+.cc-related .rel-state::after { content: "▾"; position: absolute; right: 7px; font-size: 10px; pointer-events: none; }
+.cc-related .rel-state option { color: var(--text); background: var(--panel); }
 .cc-related ul { list-style: none; margin: 4px 0 2px; padding: 0; max-height: 140px; overflow: auto; }
 .cc-related li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
 .cc-related .rel-name { font: inherit; padding: 0; border: none; background: none; color: var(--accent); cursor: pointer; white-space: nowrap; }

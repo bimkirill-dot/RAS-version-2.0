@@ -86,7 +86,7 @@
                     @foreach (var rel in _card.Related)
                     {
                         var rid = rel.Id;
-                        <li>
+                        <li @key="rid">
                             @if (Open.HasDelegate)
                             {
                                 <button class="rel-name" title="Открыть эту коллизию" @onclick="() => Open.InvokeAsync(rid)">@(rel.Name ?? "Коллизия")</button>
@@ -96,7 +96,15 @@
                                 <a class="rel-name" href="clash/@rid" title="Открыть эту коллизию">@(rel.Name ?? "Коллизия")</a>
                             }
                             <span class="rel-axes" title="@rel.GridLocation">@rel.GridLocation</span>
-                            <span class="badge @Fmt.StateClass(rel.State)">@Fmt.State(rel.State)</span>
+                            @* статус — прямо в строке (разработчик, 18.11.2026: «чтобы прям в этом окошке статусы менялись») *@
+                            <span class="badge rel-state @Fmt.StateClass(rel.State)" title="Сменить статус">
+                                <select value="@((int)rel.State)" aria-label="Статус @rel.Name" @onchange="e => SetRelated(rid, e)">
+                                    @foreach (var (s, title, _) in Buttons)
+                                    {
+                                        <option value="@((int)s)" selected="@(s == rel.State)">@title</option>
+                                    }
+                                </select>
+                            </span>
                         </li>
                     }
                 </ul>
@@ -238,6 +246,16 @@
 
     /// <summary>Связанные, у которых статус не тот.</summary>
     private List<RelatedView> Others(ClashState state) => _card.Related.Where(r => r.State != state).ToList();
+
+    /// <summary>Статус одной связанной — из её строки; список проекта обновить, к следующей не переходить.</summary>
+    private async Task SetRelated(long id, ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out var value) || !Enum.IsDefined(typeof(ClashState), value)) return;
+        Store.SetState(new[] { id }, (ClashState)value, null, null);
+        _card = Store.Card(ClashId);
+        if (_offer != null && Others(_offer.Value).Count == 0) _offer = null;
+        await Changed.InvokeAsync(null);
+    }
 
     /// <summary>«Да» — тот же статус и комментарий связанным; дальше — как после смены статуса (к следующей, если включено).</summary>
     private async Task OfferYes()
