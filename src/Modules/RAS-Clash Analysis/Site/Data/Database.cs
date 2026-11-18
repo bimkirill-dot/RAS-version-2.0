@@ -339,6 +339,14 @@ public sealed class Database
             Created TEXT NOT NULL);
         ALTER TABLE Users ADD COLUMN DepartmentId INTEGER REFERENCES Departments(Id);
         """,
+
+        // 17 — 18.11.2026 (DECISIONS.md, «Связанные коллизии»): результаты Navisworks одной пары элементов — отдельные
+        // коллизии (до этого — одна, «N точек»). Номер Navisworks у появления — узнавание внутри пары; склеенные раньше
+        // разделяет загрузка (ReportImporter.SplitRelated) — ей нужен файл отчёта, поэтому не здесь, а по метке в Meta
+        """
+        ALTER TABLE Occurrences ADD COLUMN Guid TEXT;
+        INSERT OR REPLACE INTO Meta(Key, Value) VALUES('SplitRelated', '1');
+        """,
     };
 
     /// <summary>

@@ -21,9 +21,10 @@ namespace RASv2.ClashAnalysis.Reports
     public static class ClashRules
     {
         /// <summary>
-        /// «Личность» коллизии — одна через все прогоны: проверка + номера двух элементов (порядок элементов не важен), как у
-        /// автора статьи. Несколько результатов Navisworks на одну пару — одна коллизия; номер Navisworks не важен: он
-        /// меняется, если проверку пересоздали или собрали новый файл Navisworks. Имя файла модели в «личность» не входит
+        /// «Личность» пары элементов коллизии — одна через все прогоны: проверка + номера двух элементов (порядок элементов не
+        /// важен), как у автора статьи. Несколько результатов Navisworks на одну пару (места касания тех же элементов) —
+        /// разные коллизии с 18.11.2026, «связанные» (<see cref="RelatedKey"/>; до того — одна коллизия). Номер Navisworks
+        /// для пары не важен: он меняется, если проверку пересоздали или собрали новый файл Navisworks. Имя файла модели в «личность» не входит
         /// (14.10.2026): модель переименовали («…_Р3_BIM_Alma.nwc» → «…_Р3.nwc») — коллизии те же, а не «исправлены и найдены
         /// новые». Две разные модели с одинаковыми номерами в одном отчёте — <see cref="IdentityKeys"/>.
         /// Пара неполная (нет номера или файла у элемента) — номер Navisworks (guid), а без него — пара как есть.
@@ -49,6 +50,19 @@ namespace RASv2.ClashAnalysis.Reports
             }
             return keys;
         }
+
+        /// <summary>
+        /// Ключ коллизии внутри пары элементов: первая — ключ пары как есть, следующие — «~2», «~3»… (DECISIONS.md,
+        /// «Связанные коллизии»). Так ключи коллизий, загруженных до 18.11.2026 (одна на пару), остаются прежними.
+        /// </summary>
+        public static string RelatedKey(string pairKey, int number) =>
+            number <= 1 ? pairKey : pairKey + "~" + number.ToString(CultureInfo.InvariantCulture);
+
+        private static readonly Regex RelatedSuffix = new Regex(@"~\d+$", RegexOptions.CultureInvariant);
+
+        /// <summary>Ключ пары элементов по ключу коллизии: «…|123|456~2» → «…|123|456». Коллизии одной пары — «связанные».</summary>
+        public static string PairOf(string identityKey) =>
+            string.IsNullOrEmpty(identityKey) ? identityKey : RelatedSuffix.Replace(identityKey, "");
 
         /// <summary>Проверка + номера элементов, порядок элементов не важен.</summary>
         public static string IdsKey(string testName, IEnumerable<ClashElement> elements)

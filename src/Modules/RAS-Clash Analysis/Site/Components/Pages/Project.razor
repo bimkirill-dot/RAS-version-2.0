@@ -404,7 +404,7 @@
                                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
                             </button>
                         </div>
-                        <ClashPanel ClashId="_view.SelectedId.Value" Compact="true" Changed="OnPanelChanged" />
+                        <ClashPanel ClashId="_view.SelectedId.Value" Compact="true" Changed="OnPanelChanged" Open="OpenRelated" />
                     </aside>
                 }
             }
@@ -1923,10 +1923,27 @@
         else if (e.Key == "Escape") await CloseCard();
     }
 
+    /// <summary>Место коллизии карточки в списке при последнем изменении из карточки.</summary>
+    private int _panelIndex = -1;
+
+    /// <summary>Связанная коллизия из карточки — в той же карточке; есть в списке — строка видна.</summary>
+    private async Task OpenRelated(long id)
+    {
+        ShowCard(id);
+        if (!_visible.Any(x => x.Id == id)) return;
+        _page = PageOf(id);
+        StateHasChanged();
+        await JS.InvokeVoidAsync("ras.reveal", "row-" + id);
+    }
+
     /// <summary>В карточке сменили статус или добавили комментарий: обновить список; по желанию — к следующей.</summary>
     private async Task OnPanelChanged(ClashState? state)
     {
         var index = SelectedIndex;
+        // статус поставлен, карточка спрашивает про связанные (Changed(null)), ответ — позже: коллизия к тому времени могла
+        // уйти из списка — «следующая» считается от её прежнего места
+        if (index < 0) index = _panelIndex;
+        else _panelIndex = index;
         LoadAll();
         if (state == null || !_view.AutoNext) return;
         // коллизия могла пропасть из списка (отбор по статусу) — тогда «следующая» стоит на её месте

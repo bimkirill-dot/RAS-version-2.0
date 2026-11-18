@@ -84,6 +84,9 @@ namespace RASv2.ClashAnalysis.UI
                 }
             }
 
+            /// <summary>В каких подзадачах модель — у задачи с подзадачами (ставит панель); иначе пусто.</summary>
+            public string Subtasks { get; set; } = "";
+
             /// <summary>Где NWC, имя RVT — по строке панели (ставит панель).</summary>
             public string NwcFile { get; set; }
             public string RvtName { get; set; }
@@ -172,6 +175,15 @@ namespace RASv2.ClashAnalysis.UI
         private bool _modelsOwn, _testsOwn, _hideOwn, _formatsOwn, _editedOwn, _showModels, _deleteEmptyOwn;
         // строки списка моделей, как сейчас показаны (для дат и серых)
         private List<ModelRow> _shownRows = new List<ModelRow>();
+        /// <summary>Строки таблицы после поиска и отборов — то, что видно.</summary>
+        private List<ModelRow> _visibleRows = new List<ModelRow>();
+        /// <summary>
+        /// Галочки моделей у задачи с подзадачами, ещё не сохранённые: путь → снята (18.11.2026); по «Сохранить» — во все подзадачи,
+        /// где модель есть (ExportNodes.SetModelsOff).
+        /// </summary>
+        private readonly Dictionary<string, bool> _pendingOff = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Выбранные метки отделов над таблицей.</summary>
+        private readonly HashSet<string> _deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // даты изменения моделей — на время работы Revit (по пути)
         private static readonly Dictionary<string, DateTime> KnownDates = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly List<FormatItem> _formats = ExportNodes.ReportFormatNames.Select(n => new FormatItem { Name = n }).ToList();
@@ -187,6 +199,18 @@ namespace RASv2.ClashAnalysis.UI
 
         /// <summary>Корзина и правка имени NWC у моделей — только у своего списка.</summary>
         public Visibility ModelsEditVisibility => _modelsOwn ? Visibility.Visible : Visibility.Collapsed;
+        /// <summary>Столбец «Подзадача» — только у задачи с подзадачами.</summary>
+        public Visibility SubVisibility => _modelsOwn ? Visibility.Collapsed : Visibility.Visible;
+        public GridLength SubColumn => _modelsOwn ? new GridLength(0) : new GridLength(84);
+        public string ModelOnTip => _modelsOwn
+            ? "Снята — модель не делается: ни NWC, ни RVT, ни пересохранение. Выделено несколько — у всех выделенных"
+            : "Ставится во всех подзадачах, где модель есть (по «Сохранить»). Выделено несколько — у всех выделенных";
+
+        /// <summary>Что сделало сохранение сверх правок строки (свой отбор подзадач снят) — окно покажет в новой панели; null — ничего.</summary>
+        public string SavedNote { get; private set; }
+
+        /// <summary>Строка сведений внизу панели.</summary>
+        public void ShowInfo(string text) => Info.Text = text ?? "";
 
         /// <summary>Галочки у моделей — только у своего списка (как корзина).</summary>
         public bool ModelsOwn => _modelsOwn;
@@ -313,7 +337,8 @@ namespace RASv2.ClashAnalysis.UI
 
         /// <summary>Всё, что правится в окне, — строкой: «Отмена» с правками спрашивает.</summary>
         private string State() => string.Join("|", TaskName.Text, _modelsOwn,
-            string.Join(";", _models.Select(m => m.Path + ">" + m.Model.NwcName + ">" + m.Model.Block + ">" + m.Model.Off)), _testsOwn,
+            string.Join(";", _models.Select(m => m.Path + ">" + m.Model.NwcName + ">" + m.Model.Block + ">" + m.Model.Off)),
+            string.Join(";", _pendingOff.Select(p => p.Key + ">" + p.Value)), _testsOwn,
             string.Join(";", _tests.Select(r => r.Path)), _hideOwn, string.Join(";", _hide.Select(h => h.Xml)), _formatsOwn, string.Join(";", Checked()), _export == null, _exportEdits, _editedOwn, EditedOn.IsChecked, EditedMode.SelectedIndex,
             EditedDate1.Text, EditedDate2.Text,
             MakeNwf.IsChecked, RunTests.IsChecked, MakeReports.IsChecked, DeleteEmptyReports.IsChecked, _deleteEmptyOwn, NwfName.Text, Own(_folder), Own(_nwc), Own(_nwf), Own(_report), Own(_view), _imported.Count,
@@ -349,10 +374,11 @@ namespace RASv2.ClashAnalysis.UI
         private void ShowModels()
         {
             AddModels.Visibility = _modelsOwn ? Visibility.Visible : Visibility.Collapsed;
-            // у строки с подзадачами — «из подзадач»: правятся там; «Изменить» / «Вернуть» больше нет (12.11.2026)
-            ModelsFrom.Text = _modelsOwn ? "" : "из подзадач — правятся в них";
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ModelsEditVisibility)));
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ModelsOwn)));
+            // у строки с подзадачами — «из подзадач»: добавляются и убираются там; галочки — и здесь, во всех подзадачах (18.11.2026)
+            ModelsFrom.Text = _modelsOwn ? "" : "из подзадач — добавлять и убирать в них; галочка здесь — во всех подзадачах";
+            foreach (var p in new[] { nameof(ModelsEditVisibility), nameof(ModelsOwn), nameof(SubVisibility), nameof(SubColumn), nameof(ModelOnTip),
+                         nameof(WideTableVisibility), nameof(PathColumn) })
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(p));
             Regroup();
         }
 
@@ -373,6 +399,10 @@ namespace RASv2.ClashAnalysis.UI
                 // из подзадач — NWC там, где её выгружает подзадача
                 r.NwcFile = ExportNodes.NwcPath(_modelsOwn ? _task : ExportNodes.LeafWith(_task, r.Model.Path), r.Model, _common);
                 r.RvtName = ExportNodes.RvtNameOf(r.Model, rvt);
+                if (_modelsOwn) continue;
+                // ещё не сохранённая галочка задачи; в каких подзадачах модель
+                if (_pendingOff.TryGetValue(r.Model.Path, out var off)) r.Model.Off = off;
+                r.Subtasks = string.Join(", ", ExportNodes.LeavesWith(_task, r.Model.Path).Select(t => t.Name));
             }
             var sorted = Sorted(rows);
             if (_modelsOwn)
@@ -380,9 +410,6 @@ namespace RASv2.ClashAnalysis.UI
                 _models.Clear();
                 _models.AddRange(sorted);
             }
-            ModelsList.ItemsSource = null;
-            ModelsList.ItemsSource = sorted;
-            UpdateRemove();
             _shownRows = sorted;
             LoadModelDates(sorted);
             ModelsSummary.Text = sorted.Count + " " + ExportTask.ModelsWord(sorted.Count);
@@ -390,10 +417,90 @@ namespace RASv2.ClashAnalysis.UI
             ModelsShow.Visibility = Visibility.Collapsed;
             // своя таблица — видна и пустой («+» — в ней); от строки выше и пустая — не нужна
             ModelsPanel.Visibility = sorted.Count > 0 || _modelsOwn ? Visibility.Visible : Visibility.Collapsed;
-            ModelsEmpty.Visibility = sorted.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            ShowSortHeads();
+            ShowDeps();
+            ShowFiltered();
             UpdateExamples();
         }
+
+        // ── поиск и отборы таблицы моделей (разработчик, 18.11.2026) ──
+
+        /// <summary>Видимые строки — по поиску, «Только отключённые» и меткам отделов; выделение остаётся у тех, что видны.</summary>
+        private void ShowFiltered()
+        {
+            var query = (ModelsSearch.Text ?? "").Trim();
+            var onlyOff = ModelsOnlyOff.IsChecked == true;
+            var codes = _common.Departments.Select(d => d.Department).ToList();
+            var kept = new HashSet<ModelRow>(ModelsList.SelectedItems.OfType<ModelRow>());
+            // без замены букв: «AR» латиницей — не «АР» (разработчик, 18.11.2026); регистр не важен
+            bool Has(string text) => !string.IsNullOrEmpty(text) && text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+            _visibleRows = _shownRows.Where(r =>
+                (!onlyOff || r.Model.Off)
+                && (_deps.Count == 0 || _deps.Contains(ExportNames.Department(r.Path, codes)))
+                && (query.Length == 0 || Has(r.DisplayName) || Has(r.NwcName) || Has(r.Block))).ToList();
+            ModelsList.ItemsSource = null;
+            ModelsList.ItemsSource = _visibleRows;
+            foreach (var r in _visibleRows.Where(kept.Contains)) ModelsList.SelectedItems.Add(r);
+            UpdateRemove();
+            var filtered = _visibleRows.Count != _shownRows.Count;
+            ModelsEmpty.Text = _shownRows.Count == 0 ? (_modelsOwn ? "Моделей нет — «+» справа вверху" : "Моделей нет") : "Ничего не найдено";
+            ModelsEmpty.Visibility = _visibleRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            ModelsSearchClear.Visibility = query.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ModelsSelectAll.IsEnabled = _visibleRows.Count > 0;
+            ShowSortHeads();
+            if (filtered) SortName.Content = ((string)SortName.Content).Replace("Модель (" + _shownRows.Count + ")", "Модель (" + _visibleRows.Count + " из " + _shownRows.Count + ")");
+        }
+
+        /// <summary>Метки отделов — те, что есть у моделей таблицы (коды — из шестерёнки); выбранные остаются выбранными.</summary>
+        private void ShowDeps()
+        {
+            var codes = _common.Departments.Select(d => d.Department).Where(c => !string.IsNullOrWhiteSpace(c)).ToList();
+            var present = new HashSet<string>(_shownRows.Select(r => ExportNames.Department(r.Path, codes)), StringComparer.OrdinalIgnoreCase);
+            var shown = codes.Where(present.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            _deps.RemoveWhere(d => !shown.Contains(d, StringComparer.OrdinalIgnoreCase));
+            ModelsDeps.Children.Clear();
+            foreach (var code in shown)
+            {
+                var chip = new System.Windows.Controls.Primitives.ToggleButton
+                {
+                    Content = code, Tag = code, IsChecked = _deps.Contains(code), Style = (Style)FindResource("DepChip"),
+                };
+                chip.Click += DepChip_Click;
+                ModelsDeps.Children.Add(chip);
+            }
+        }
+
+        private void DepChip_Click(object sender, RoutedEventArgs e)
+        {
+            var chip = (System.Windows.Controls.Primitives.ToggleButton)sender;
+            var code = (string)chip.Tag;
+            if (chip.IsChecked == true) _deps.Add(code);
+            else _deps.Remove(code);
+            ShowFiltered();
+        }
+
+        private void ModelsSearch_Changed(object sender, RoutedEventArgs e)
+        {
+            if (ModelsSearchHint == null || ModelsList == null) return; // во время InitializeComponent
+            ModelsSearchHint.Visibility = string.IsNullOrEmpty(ModelsSearch.Text) && !ModelsSearch.IsKeyboardFocused ? Visibility.Visible : Visibility.Collapsed;
+            if (e is TextChangedEventArgs) ShowFiltered();
+        }
+
+        private void ModelsSearchClear_Click(object sender, RoutedEventArgs e)
+        {
+            ModelsSearch.Text = "";
+            ModelsSearch.Focus();
+        }
+
+        private void ModelsFilter_Changed(object sender, RoutedEventArgs e)
+        {
+            if (ModelsList == null) return; // во время InitializeComponent
+            ShowFiltered();
+        }
+
+        /// <summary>«Выделить все» — то, что видно (вместо Ctrl+A — разработчик, 18.11.2026).</summary>
+        private void ModelsSelectAll_Click(object sender, RoutedEventArgs e) => ModelsList.SelectAll();
+
+        private void ModelsUnselect_Click(object sender, RoutedEventArgs e) => ModelsList.UnselectAll();
 
 
         private List<ModelRow> Sorted(IEnumerable<ModelRow> rows)
@@ -401,6 +508,7 @@ namespace RASv2.ClashAnalysis.UI
             Func<ModelRow, object> key = _sortKey == "Nwc" ? r => r.NwcName
                 : _sortKey == "Block" ? r => (object)ExportNodes.BlockOf(r.Model, _common)
                 : _sortKey == "Path" ? r => r.PathText
+                : _sortKey == "Sub" ? r => r.Subtasks
                 : _sortKey == "Date" ? r => r.Modified ?? DateTime.MinValue
                 : (Func<ModelRow, object>)(r => r.DisplayName);
             IComparer<object> cmp = Comparer<object>.Create((a, b) => a is string sa && b is string sb
@@ -411,7 +519,7 @@ namespace RASv2.ClashAnalysis.UI
         /// <summary>Заголовки таблицы моделей: стрелка — у столбца, по которому порядок.</summary>
         private void ShowSortHeads()
         {
-            foreach (var (b, name) in new[] { (SortName, "Модель (" + _shownRows.Count + ")"), (SortNwc, "Имя NWC"), (SortBlock, "Блок"), (SortPath, "Путь"), (SortDate, "Изменена") })
+            foreach (var (b, name) in new[] { (SortName, "Модель (" + _shownRows.Count + ")"), (SortNwc, "Имя NWC"), (SortBlock, "Блок"), (SortSub, "Подзадача"), (SortPath, "Путь"), (SortDate, "Изменена") })
                 b.Content = name + ((string)b.Tag == _sortKey ? (_sortDown ? " ↓" : " ↑") : "");
         }
 
@@ -432,8 +540,14 @@ namespace RASv2.ClashAnalysis.UI
             // у одной из выделенных (Ctrl, Shift, Ctrl+A) — у всех выделенных (разработчик, 12.11.2026: «пакетно отключать модели»)
             var rows = ModelsList.SelectedItems.Count > 1 && ModelsList.SelectedItems.Contains(row)
                 ? ModelsList.SelectedItems.OfType<ModelRow>().ToList() : new List<ModelRow> { row };
-            foreach (var r in rows) r.On = on;
+            foreach (var r in rows)
+            {
+                r.On = on;
+                // у задачи с подзадачами — запомнить: по «Сохранить» — во все подзадачи, где модель есть (18.11.2026)
+                if (!_modelsOwn) _pendingOff[r.Model.Path] = !on;
+            }
             Changed();
+            if (ModelsOnlyOff.IsChecked == true) ShowFiltered();
         }
 
         /// <summary>
@@ -1187,9 +1301,10 @@ namespace RASv2.ClashAnalysis.UI
         /// NWC» — на узкой панели они прятались, 09.11.2026); не помещается — многоточием, целиком — в подсказке строки.
         /// </summary>
         public Visibility NwcTableVisibility => Visibility.Visible;
-        public Visibility WideTableVisibility => Visibility.Visible;
+        // у задачи с подзадачами вместо «Пути» — «Подзадача» (18.11.2026): путь — в подсказке строки
+        public Visibility WideTableVisibility => _modelsOwn ? Visibility.Visible : Visibility.Collapsed;
         public GridLength NwcColumn => new GridLength(2, GridUnitType.Star);
-        public GridLength PathColumn => new GridLength(2, GridUnitType.Star);
+        public GridLength PathColumn => _modelsOwn ? new GridLength(2, GridUnitType.Star) : new GridLength(0);
 
         private void Panel_SizeChanged(object sender, SizeChangedEventArgs e)
         {
@@ -1264,9 +1379,22 @@ namespace RASv2.ClashAnalysis.UI
             // проверки по всему дереву (имена NWC, строки с NWF) — на уже применённых настройках; ошибка — вернуть как было
             var name = _task.Name;
             var settings = _task.Settings;
+            var editedBefore = ExportNodes.EditedOf(_task);
+            // подзадачи меняются тоже (галочки моделей, свой отбор «отредактированные») — как было, чтобы вернуть при ошибке
+            var below = _task.Self().Where(t => t != _task).ToDictionary(t => t, t => t.Settings.Clone());
             _task.Name = TaskName.Text.Trim();
             _task.Settings = Collect();
             foreach (var t in _imported) _task.Add(t);
+            SavedNote = null;
+            if (!_modelsOwn && _pendingOff.Count > 0) ExportNodes.SetModelsOff(_task, _pendingOff);
+            // отбор «отредактированные» задачи изменился — и подзадачам: их свой снимается (разработчик, 18.11.2026)
+            if (_task.Children.Count > 0 && !ModelDateFilter.Same(editedBefore, ExportNodes.EditedOf(_task)))
+            {
+                var reset = ExportNodes.InheritEdited(_task);
+                if (reset > 0)
+                    SavedNote = "Отбор «отредактированные» — и подзадачам: у " + reset + " " + ExportTask.Word(reset, "подзадачи", "подзадач", "подзадач")
+                                + " был свой, теперь — от «" + _task.Name + "».";
+            }
             var root = ExportNodes.Root(_task);
             error = root.Self().Select(t => ExportNodes.CheckNwcNames(t, _common)).FirstOrDefault(x => x != null)
                     ?? ExportNodes.CheckNwf(root, _common);
@@ -1275,10 +1403,13 @@ namespace RASv2.ClashAnalysis.UI
                 foreach (var t in _imported) _task.Remove(t);
                 _task.Name = name;
                 _task.Settings = settings;
+                foreach (var b in below) b.Key.Settings = b.Value;
+                SavedNote = null;
                 ShowError(error);
                 return false;
             }
             _imported.Clear();
+            _pendingOff.Clear();
             return true;
         }
 

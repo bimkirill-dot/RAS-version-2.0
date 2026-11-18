@@ -336,9 +336,11 @@ namespace RASv2.ClashAnalysis.UI
                     };
                     panel.Saved += (s, e) =>
                     {
+                        var note = panel.SavedNote;
                         Commit();
                         Refresh();
                         Show(_selected);
+                        if (note != null) _panel?.ShowInfo(note);
                     };
                     panel.Cancelled += (s, e) =>
                     {
