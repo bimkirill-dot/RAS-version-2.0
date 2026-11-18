@@ -323,6 +323,40 @@ namespace RASv2.ClashAnalysis.Logic
             return all;
         }
 
+        /// <summary>
+        /// Какую папку открыть кнопкой у поля пути (разработчик, 18.11.2026: «кнопка, которая позволит быстро открыть выбранную
+        /// папку» — и у пути от задачи выше): путь до первой метки ({Блок}, {Дата}…); нет такой папки — ближайшая существующая
+        /// выше (exact = false); нет ничего — null.
+        /// </summary>
+        public static string OpenableFolder(string path, Func<string, bool> exists, out bool exact)
+        {
+            exact = false;
+            var p = (path ?? "").Trim().Trim('"');
+            if (p.Length == 0) return null;
+            var label = p.IndexOf('{');
+            if (label >= 0)
+            {
+                var cut = p.LastIndexOfAny(new[] { '\\', '/' }, label);
+                p = cut > 0 ? p.Substring(0, cut) : "";
+            }
+            p = p.TrimEnd('\\', '/');
+            var whole = label < 0;
+            while (p.Length > 0)
+            {
+                // «\\srv» без папки — не папка
+                if (!(p.StartsWith(@"\\") && p.IndexOf('\\', 2) < 0) && exists(p.Length == 2 && p[1] == ':' ? p + "\\" : p))
+                {
+                    exact = whole;
+                    return p.Length == 2 && p[1] == ':' ? p + "\\" : p;
+                }
+                whole = false;
+                var up = p.LastIndexOfAny(new[] { '\\', '/' });
+                if (up <= 0 || p.StartsWith(@"\\") && up < 2) break;
+                p = p.Substring(0, up);
+            }
+            return null;
+        }
+
         /// <summary>Строки без подзадач под task (или сама task), у которых есть модель с этим путём.</summary>
         public static List<ExportTask> LeavesWith(ExportTask task, string path) =>
             task.Self().Where(t => t.Children.Count == 0 &&

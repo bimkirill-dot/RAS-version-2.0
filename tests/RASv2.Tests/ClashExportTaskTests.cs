@@ -642,6 +642,16 @@ namespace RASv2.Tests
                     try { Directory.Delete(dir, true); } catch (IOException) { }
                 }
             });
+            yield return Case("«Открыть папку» у поля пути: до первой метки; нет папки — ближайшая выше (18.11.2026)", () =>
+            {
+                var have = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"\\srv\Проекты", @"\\srv\Проекты\NWC", @"C:\" };
+                bool Exists(string x) => have.Contains(x);
+                Check(ExportNodes.OpenableFolder(@"\\srv\Проекты\NWC\", Exists, out var exact) == @"\\srv\Проекты\NWC" && exact, "есть — она");
+                Check(ExportNodes.OpenableFolder(@"\\srv\Проекты\NWC\{Блок}\{Дата}", Exists, out exact) == @"\\srv\Проекты\NWC" && !exact, "до метки");
+                Check(ExportNodes.OpenableFolder(@"\\srv\Проекты\Отчеты\S1", Exists, out exact) == @"\\srv\Проекты" && !exact, "нет — выше");
+                Check(ExportNodes.OpenableFolder(@"C:\Нет\Совсем", Exists, out exact) == @"C:\", "до диска");
+                Check(ExportNodes.OpenableFolder(@"\\другой\папка", Exists, out _) == null && ExportNodes.OpenableFolder("  ", Exists, out _) == null, "нет ничего — null");
+            });
             yield return Case("галочки моделей через задачу — во всех подзадачах; отбор «отредактированные» задачи — и подзадачам (18.11.2026)", () =>
             {
                 var roots = Sample(out var high, out var mid);

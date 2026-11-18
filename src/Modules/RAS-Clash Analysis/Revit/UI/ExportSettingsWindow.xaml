@@ -224,6 +224,9 @@
                         <Grid.ColumnDefinitions><ColumnDefinition Width="320" /><ColumnDefinition /></Grid.ColumnDefinitions>
                         <TextBlock Style="{StaticResource OptionName}" Text="Временная папка" />
                         <DockPanel Grid.Column="1">
+                            <!-- «Открыть папку» (разработчик, 18.11.2026) -->
+                            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xE8A7;" Margin="2,0,0,0" FontSize="12"
+                                    Click="TempOpen_Click" ToolTip="Открыть папку в проводнике" />
                             <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xF12B;" Margin="6,0,0,0"
                                     Click="TempBrowse_Click" ToolTip="Выбрать папку" />
                             <TextBox x:Name="TempFolder" TextChanged="Any_Changed"
@@ -493,6 +496,8 @@
                         <Grid.ColumnDefinitions><ColumnDefinition Width="320" /><ColumnDefinition /></Grid.ColumnDefinitions>
                         <TextBlock Style="{StaticResource OptionName}" Text="Папка резервных копий" />
                         <DockPanel Grid.Column="1">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xE8A7;" Margin="2,0,0,0" FontSize="12"
+                                    Click="BackupOpen_Click" ToolTip="Открыть папку в проводнике" />
                             <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xF12B;" Margin="6,0,0,0"
                                     Click="BackupBrowse_Click" ToolTip="Выбрать папку" />
                             <TextBox x:Name="ResaveBackup" TextChanged="Any_Changed"

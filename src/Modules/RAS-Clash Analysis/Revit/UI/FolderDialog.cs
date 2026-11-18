@@ -12,6 +12,32 @@ namespace RASv2.ClashAnalysis.UI
     /// </summary>
     internal static class FolderDialog
     {
+        /// <summary>
+        /// Открыть папку поля в проводнике (разработчик, 18.11.2026): до первой метки; нет её — ближайшую существующую выше. Что
+        /// открыто, если не она сама, — note; ничего — окно с причиной.
+        /// </summary>
+        public static void Open(Window owner, string path, Action<string> note)
+        {
+            var folder = Logic.ExportNodes.OpenableFolder(path, System.IO.Directory.Exists, out var exact);
+            if (folder == null)
+            {
+                var text = string.IsNullOrWhiteSpace(path) ? "Папка не задана." : "Папки нет и не найти её начало: " + path.Trim();
+                if (owner != null) MessageBox.Show(owner, text, "Менеджер задач", MessageBoxButton.OK, MessageBoxImage.Information);
+                else MessageBox.Show(text, "Менеджер задач", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
+                note?.Invoke(exact ? "" : (path.IndexOf('{') >= 0 ? "Путь с метками — открыта папка до первой метки" : "Папки ещё нет — открыта ближайшая выше")
+                                          + ": " + folder);
+            }
+            catch (Exception ex)
+            {
+                note?.Invoke("Не открылась папка " + folder + " — " + ex.Message);
+            }
+        }
+
         /// <summary>Выбранная папка; отмена — null. initial — с какой папки открыть (нет — последняя).</summary>
         public static string Pick(Window owner, string initial, string title)
         {
