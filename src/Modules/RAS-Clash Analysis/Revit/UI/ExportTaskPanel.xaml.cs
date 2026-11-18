@@ -84,6 +84,9 @@ namespace RASv2.ClashAnalysis.UI
                 }
             }
 
+            /// <summary>Модель — файл (не Revit Server): у неё есть папка в проводнике.</summary>
+            public bool IsFileModel => !string.IsNullOrEmpty(Model.Path) && !Model.Path.StartsWith("RSN://", StringComparison.OrdinalIgnoreCase);
+
             /// <summary>В каких подзадачах модель — у задачи с подзадачами (ставит панель); иначе пусто.</summary>
             public string Subtasks { get; set; } = "";
 
@@ -445,7 +448,16 @@ namespace RASv2.ClashAnalysis.UI
             ModelsSearchClear.Visibility = query.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             ModelsSelectAll.IsEnabled = _visibleRows.Count > 0;
             ShowSortHeads();
-            if (filtered) SortName.Content = ((string)SortName.Content).Replace("Модель (" + _shownRows.Count + ")", "Модель (" + _visibleRows.Count + " из " + _shownRows.Count + ")");
+        }
+
+        /// <summary>
+        /// «Модель (12 · 2 откл.)» — сколько отключено, видно без отбора (разработчик, 18.11.2026); найдено не всё — «2 из 12».
+        /// </summary>
+        private string ModelsHead()
+        {
+            var off = _shownRows.Count(r => r.Model.Off);
+            return "Модель (" + (_visibleRows.Count != _shownRows.Count ? _visibleRows.Count + " из " : "") + _shownRows.Count
+                   + (off > 0 ? " · " + off + " откл." : "") + ")";
         }
 
         private void ModelsSearch_Changed(object sender, RoutedEventArgs e)
@@ -465,6 +477,60 @@ namespace RASv2.ClashAnalysis.UI
         {
             if (ModelsList == null) return; // во время InitializeComponent
             ShowFiltered();
+        }
+
+        // ── меню строки модели по правой кнопке (разработчик, 18.11.2026) ──
+
+        private static ModelRow RowOf(object sender) => (sender as FrameworkElement)?.DataContext as ModelRow;
+
+        private void ModelOpenFolder_Click(object sender, RoutedEventArgs e)
+        {
+            var row = RowOf(sender);
+            if (row == null) return;
+            FolderDialog.Open(Owner, ExportNodes.IsReadyNwc(row.Model) || row.IsFileModel ? Path.GetDirectoryName(row.Path) : null, note => Info.Text = note);
+        }
+
+        private void ModelCopyPath_Click(object sender, RoutedEventArgs e)
+        {
+            var row = RowOf(sender);
+            if (row == null) return;
+            try
+            {
+                Clipboard.SetText(row.Path);
+                Info.Text = "Путь скопирован: " + row.Path;
+            }
+            catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException || ex is InvalidOperationException)
+            {
+                Info.Text = "Буфер обмена занят — путь не скопирован, попробуйте ещё раз.";
+            }
+        }
+
+        /// <summary>«Открыть NWC» — в Navisworks (как двойной щелчок по файлу); NWC ещё нет — сказать, где её ждать.</summary>
+        private void ModelOpenNwc_Click(object sender, RoutedEventArgs e)
+        {
+            var row = RowOf(sender);
+            if (row == null) return;
+            var nwc = row.NwcFile;
+            if (string.IsNullOrEmpty(nwc) || !File.Exists(nwc))
+            {
+                ShowError("NWC ещё нет" + (string.IsNullOrEmpty(nwc) ? " — у строки не задана папка NWC." : ": " + nwc));
+                return;
+            }
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(nwc) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                ShowError("NWC не открылась: " + nwc + " — " + ex.Message);
+            }
+        }
+
+        private void ModelOpenNwcFolder_Click(object sender, RoutedEventArgs e)
+        {
+            var row = RowOf(sender);
+            if (row == null) return;
+            FolderDialog.Open(Owner, string.IsNullOrEmpty(row.NwcFile) ? null : Path.GetDirectoryName(row.NwcFile), note => Info.Text = note);
         }
 
         /// <summary>«Выделить все» — то, что видно (вместо Ctrl+A — разработчик, 18.11.2026).</summary>
@@ -489,7 +555,7 @@ namespace RASv2.ClashAnalysis.UI
         /// <summary>Заголовки таблицы моделей: стрелка — у столбца, по которому порядок.</summary>
         private void ShowSortHeads()
         {
-            foreach (var (b, name) in new[] { (SortName, "Модель (" + _shownRows.Count + ")"), (SortNwc, "Имя NWC"), (SortBlock, "Блок"), (SortSub, "Подзадача"), (SortPath, "Путь"), (SortDate, "Изменена") })
+            foreach (var (b, name) in new[] { (SortName, ModelsHead()), (SortNwc, "Имя NWC"), (SortBlock, "Блок"), (SortSub, "Подзадача"), (SortPath, "Путь"), (SortDate, "Изменена") })
                 b.Content = name + ((string)b.Tag == _sortKey ? (_sortDown ? " ↓" : " ↑") : "");
         }
 
@@ -518,6 +584,7 @@ namespace RASv2.ClashAnalysis.UI
             }
             Changed();
             if (ModelsOnlyOff.IsChecked == true) ShowFiltered();
+            else ShowSortHeads();
         }
 
         /// <summary>

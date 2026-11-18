@@ -284,7 +284,7 @@
                                         <Setter.Value>
                                             <ControlTemplate TargetType="ListBoxItem">
                                                 <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
-                                                        CornerRadius="3" Padding="8,2,2,2">
+                                                        CornerRadius="3" Padding="8,1,2,1">
                                                     <ContentPresenter />
                                                 </Border>
                                                 <ControlTemplate.Triggers>
@@ -303,7 +303,19 @@
                             </ListBox.ItemContainerStyle>
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid Background="Transparent" Margin="0,3" ToolTip="{Binding Tip}" ToolTipService.ShowDuration="60000">
+                                    <!-- строки ниже (разработчик, 18.11.2026: «плотнее» — было 0,3 и корзина 28): видно 15–20 моделей -->
+                                    <Grid Background="Transparent" MinHeight="24" ToolTip="{Binding Tip}" ToolTipService.ShowDuration="60000">
+                                        <!-- меню по правой кнопке (разработчик, 18.11.2026) -->
+                                        <Grid.ContextMenu>
+                                            <ContextMenu>
+                                                <MenuItem Header="Открыть папку модели" Click="ModelOpenFolder_Click" IsEnabled="{Binding IsFileModel}"
+                                                          ToolTip="У модели на Revit Server папки в проводнике нет" ToolTipService.ShowOnDisabled="True" />
+                                                <MenuItem Header="Скопировать путь" Click="ModelCopyPath_Click" />
+                                                <Separator />
+                                                <MenuItem Header="Открыть NWC" Click="ModelOpenNwc_Click" />
+                                                <MenuItem Header="Открыть папку NWC" Click="ModelOpenNwcFolder_Click" />
+                                            </ContextMenu>
+                                        </Grid.ContextMenu>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="36" />
                                             <ColumnDefinition Width="3*" />
@@ -331,7 +343,7 @@
                                                    Visibility="{Binding DataContext.WideTableVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                    Margin="0,0,10,0" Foreground="{DynamicResource Muted}" Opacity="{Binding RowOpacity}" />
                                         <TextBlock Grid.Column="6" Text="{Binding ModifiedText}" VerticalAlignment="Center" Opacity="{Binding RowOpacity}" />
-                                        <Button Grid.Column="7" Content="&#xE74D;" ToolTip="Убрать модель" Click="DeleteModel_Click"
+                                        <Button Grid.Column="7" Content="&#xE74D;" ToolTip="Убрать модель" Click="DeleteModel_Click" Width="26" Height="22"
                                                 Visibility="{Binding DataContext.ModelsEditVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}">
                                             <Button.Style>
                                                 <Style TargetType="Button" BasedOn="{StaticResource IconButton}">

@@ -20,7 +20,7 @@ namespace RASv2.ClashAnalysis.UI
             {
                 var box = new CheckBox
                 {
-                    Content = item.Title, ToolTip = item.Tip + ": стоит — удалять перед сохранением RVT", Margin = new Thickness(0, 3, 16, 3),
+                    Content = item.Title, ToolTip = item.Tip + ": стоит — удалять перед экспортом RVT", Margin = new Thickness(0, 3, 16, 3),
                     VerticalAlignment = VerticalAlignment.Center,
                 };
                 if (changed != null)
