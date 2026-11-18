@@ -49,27 +49,44 @@
             @foreach (var (s, title, key) in Buttons)
             {
                 var current = s == _card.State;
-                var nothing = current && Checked.All(r => r.State == s);
-                <button class="btn state @Fmt.StateClass(s) @(current ? "current" : "")" disabled="@nothing" data-key="@key"
+                <button class="btn state @Fmt.StateClass(s) @(current ? "current" : "")" disabled="@current" data-key="@key"
                         title="@(current ? "Текущий статус" : (s == ClashState.Fixed ? "Если следующий прогон её найдёт — снова «Активная»" : "Сделать «" + title + "»") + " · клавиша " + key)"
                         @onclick="() => SetState(s)">@(current ? "✓ " : "")@title <kbd>@key</kbd></button>
             }
         </div>
         @* связанные коллизии — те же два элемента, другое место касания (DECISIONS.md, «Связанные коллизии», разработчик
-           18.11.2026: «при исправлении этой уйдут и эти»): статус, нажатый выше, — и отмеченным (по умолчанию все) *@
+           18.11.2026: «при исправлении этой уйдут и эти»). Статус сам им не ставится — после смены статуса сайт предлагает
+           (разработчик, тот же день: «чтобы статус автоматически не менялся, хотя бы предложение со стороны сайта») *@
         @if (_card.Related.Count > 0)
         {
-            <div class="cc-related">
+            <div class="cc-related @(_offer != null ? "offer" : "")">
                 <div class="cc-related-head">
                     Связанные коллизии — ещё @_card.Related.Count
-                    <span class="help" title="Navisworks нашёл несколько мест, где пересекаются эти же два элемента. Обычно их исправляют одной правкой: статус, нажатый выше, ставится и отмеченным здесь.">?</span>
+                    <button class="help @(_help ? "on" : "")" title="Что это" aria-expanded="@(_help ? "true" : "false")" @onclick="() => _help = !_help">?</button>
                 </div>
+                @if (_help)
+                {
+                    <div class="rel-help">
+                        Navisworks нашёл несколько мест, где пересекаются эти же два элемента. Обычно их исправляют одной правкой:
+                        исправили эту — уйдут и связанные. Статус им сам не ставится — после смены статуса сайт предложит.
+                    </div>
+                }
+                @if (_offer != null)
+                {
+                    var others = Others(_offer.Value);
+                    <div class="rel-offer">
+                        <div>Сделать связанные тоже «@Fmt.State(_offer.Value)»?</div>
+                        <div class="rel-offer-buttons">
+                            <button class="btn small primary" @onclick="OfferYes">Да, ещё @others.Count</button>
+                            <button class="btn small" @onclick="OfferNo">Нет, только эту</button>
+                        </div>
+                    </div>
+                }
                 <ul>
                     @foreach (var rel in _card.Related)
                     {
                         var rid = rel.Id;
                         <li>
-                            <input type="checkbox" checked="@(!_unchecked.Contains(rid))" title="Ставить статус и ей" @onchange="e => ToggleRelated(rid, e)" />
                             @if (Open.HasDelegate)
                             {
                                 <button class="rel-name" title="Открыть эту коллизию" @onclick="() => Open.InvokeAsync(rid)">@(rel.Name ?? "Коллизия")</button>
@@ -83,7 +100,6 @@
                         </li>
                     }
                 </ul>
-                <div class="rel-note">Статус — и отмеченным</div>
             </div>
         }
         <textarea rows="1" placeholder="Комментарий к статусу (Ctrl+Enter — без статуса)"
@@ -214,16 +230,34 @@
     /// <summary>Открыть связанную коллизию в этой же карточке; не задано — ссылкой на её страницу.</summary>
     [Parameter] public EventCallback<long> Open { get; set; }
 
-    /// <summary>Связанные, с которых сняли отметку «ставить статус и ей».</summary>
-    private readonly HashSet<long> _unchecked = new HashSet<long>();
+    /// <summary>Пояснение «?» у связанных раскрыто.</summary>
+    private bool _help;
+    /// <summary>Статус только что поставлен этой коллизии — предложение поставить его и связанным; null — не предлагаем.</summary>
+    private ClashState? _offer;
+    private string _offerComment;
 
-    /// <summary>Отмеченные связанные — им тоже ставится статус.</summary>
-    private IEnumerable<RelatedView> Checked => _card.Related.Where(r => !_unchecked.Contains(r.Id));
+    /// <summary>Связанные, у которых статус не тот.</summary>
+    private List<RelatedView> Others(ClashState state) => _card.Related.Where(r => r.State != state).ToList();
 
-    private void ToggleRelated(long id, ChangeEventArgs e)
+    /// <summary>«Да» — тот же статус и комментарий связанным; дальше — как после смены статуса (к следующей, если включено).</summary>
+    private async Task OfferYes()
     {
-        if (e.Value is bool on && on) _unchecked.Remove(id);
-        else _unchecked.Add(id);
+        if (_offer == null) return;
+        var state = _offer.Value;
+        Store.SetState(Others(state).Select(r => r.Id).ToList(), state, _offerComment, null);
+        _offer = null;
+        _offerComment = null;
+        _card = Store.Card(ClashId);
+        await Changed.InvokeAsync(state);
+    }
+
+    private async Task OfferNo()
+    {
+        if (_offer == null) return;
+        var state = _offer.Value;
+        _offer = null;
+        _offerComment = null;
+        await Changed.InvokeAsync(state);
     }
 
     private static readonly (ClashState State, string Title, string Key)[] Buttons =
@@ -293,7 +327,8 @@
         _loadedId = ClashId;
         _comment = null;
         _copied = -1;
-        _unchecked.Clear();
+        _offer = null;
+        _offerComment = null;
         _card = Store.Card(ClashId);
         _category = _card != null && Store.CategoryMap().TryGetValue(Logic.TestCategories.Key(_card.TestName), out var c)
             ? (c.Category, c.Subcategory, c.Color, c.SubColor) : default;
@@ -314,10 +349,19 @@
 
     private async Task SetState(ClashState state)
     {
-        // и отмеченным связанным — с тем же комментарием: исправляют их одной правкой
-        Store.SetState(new[] { ClashId }.Concat(Checked.Select(r => r.Id)).ToList(), state, _comment, null);
-        _comment = null;
+        Store.SetState(new[] { ClashId }, state, _comment, null);
         _card = Store.Card(ClashId);
+        // связанные с другим статусом — предложить; «к следующей» — после ответа (список обновить сразу)
+        if (Others(state).Count > 0)
+        {
+            _offer = state;
+            _offerComment = _comment;
+            _comment = null;
+            await Changed.InvokeAsync(null);
+            return;
+        }
+        _offer = null;
+        _comment = null;
         await Changed.InvokeAsync(state);
     }
 
