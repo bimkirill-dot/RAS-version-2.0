@@ -241,6 +241,7 @@ namespace RASv2.ClashAnalysis.UI
         {
             RASv2.Core.WindowTheme.Apply(this);
             InitializeComponent();
+            MakeSections();
             _rvtRemove = new RvtRemoveChecks(RvtRemoveBox, Any_Changed);
             _task = task;
             _parent = task.Parent;
@@ -260,6 +261,7 @@ namespace RASv2.ClashAnalysis.UI
             FillHide(_hideOwn ? s.HideSets ?? ExportNodes.HideSetsOf(task) : ExportNodes.HideSetsOf(_parent));
             _editedOwn = _parent == null || s.Edited != null;
             FillEdited(_editedOwn ? s.Edited : ExportNodes.EditedOf(_parent));
+            InitSchedule(s);
             _formatsOwn = _parent == null || s.ReportFormats != null;
             FillFormats(_formatsOwn ? s.ReportFormats ?? ExportNodes.FormatsOf(task) : ExportNodes.FormatsOf(_parent));
             Formats.ItemsSource = _formats;
@@ -312,6 +314,7 @@ namespace RASv2.ClashAnalysis.UI
             ShowHide();
             ShowFormats();
             ShowEdited();
+            ShowSchedule();
             ShowExport();
             ShowRvtOptions();
             ShowResaveOptions();
@@ -356,7 +359,10 @@ namespace RASv2.ClashAnalysis.UI
             EditedDate1.Text, EditedDate2.Text,
             MakeNwf.IsChecked, RunTests.IsChecked, MakeReports.IsChecked, DeleteEmptyReports.IsChecked, _deleteEmptyOwn, NwfName.Text, Own(_folder), Own(_nwc), Own(_nwf), Own(_report), Own(_view), _imported.Count,
             MakeNwc.IsChecked, MakeRvt.IsChecked, Own(_rvt), Resave.IsChecked, _rvtOptions == null, _resaveOptions == null, _exportEdits, RvtAuditBox.IsChecked, RvtWorksetsBox.SelectedIndex,
-            RvtOverwriteBox.IsChecked, RvtTrimBox.Text, _rvtRemove.State, RvtDwgBox.SelectedIndex, ResaveCompactBox.IsChecked, ResaveAuditBox.IsChecked, ResaveBackupBox.Text);
+            RvtOverwriteBox.IsChecked, RvtTrimBox.Text, _rvtRemove.State, RvtDwgBox.SelectedIndex, ResaveCompactBox.IsChecked, ResaveAuditBox.IsChecked, ResaveBackupBox.Text,
+            _schedOwn, SchedOn.IsChecked, SchedDate.Text, SchedTime.Text, SchedRepeat.SelectedIndex, SchedEvery.Text, SchedUnit.SelectedIndex,
+            string.Concat(_schedDays.Select(b => b.IsChecked == true ? "1" : "0")), SchedNever.IsChecked, SchedUntilOn.IsChecked, SchedUntil.Text,
+            SchedCountOn.IsChecked, SchedCount.Text);
 
         private static string Own(InheritField f) => f.Value ?? "\u0001";
 
@@ -471,6 +477,7 @@ namespace RASv2.ClashAnalysis.UI
             ModelsTotal.Text = (found ? _visibleRows.Count + " из " + n + " " + ExportTask.Word(n, "модели", "моделей", "моделей")
                                       : n + " " + ExportTask.ModelsWord(n))
                                + (off > 0 ? " · " + off + " откл." : "");
+            if (_sections.Count > 0) ShowSectionSummaries();
         }
 
         private void ModelsSearch_Changed(object sender, RoutedEventArgs e)
@@ -1288,6 +1295,7 @@ namespace RASv2.ClashAnalysis.UI
             ReportFolder = _report.Value,
             ReportFormats = _formatsOwn ? Checked() : null,
             Edited = _editedOwn ? CollectEdited() : null,
+            Schedule = CollectSchedule(),
             Export = _export?.Clone(),
             ViewName = _hasView ? _view.Value : _task.Settings.ViewName,
             ServerFolder = _serverFolder ?? _task.Settings.ServerFolder,
@@ -1511,6 +1519,7 @@ namespace RASv2.ClashAnalysis.UI
             var error = Validate();
             ShowError(error ?? "");
             if (error != null) return false;
+            if (!ResaveConsent(ExportNodes.ScheduleOf(_task))) return false;
 
             // проверки по всему дереву (имена NWC, строки с NWF) — на уже применённых настройках; ошибка — вернуть как было
             var name = _task.Name;
@@ -1549,6 +1558,342 @@ namespace RASv2.ClashAnalysis.UI
             return true;
         }
 
+        // ── расписание (разработчик, 18.11.2026; DECISIONS.md модуля, «Расписание задач») ──
+
+        private bool _schedOwn, _schedFilling;
+        private readonly List<CheckBox> _schedDays = new List<CheckBox>();
+        private static readonly string[] DayNames = { "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс" };
+
+        private void InitSchedule(NodeSettings s)
+        {
+            for (var d = 1; d <= 7; d++)
+            {
+                var box = new CheckBox { Content = DayNames[d - 1], Tag = d, Margin = new Thickness(0, 2, 12, 2) };
+                box.Checked += Sched_Changed;
+                box.Unchecked += Sched_Changed;
+                _schedDays.Add(box);
+                SchedDays.Children.Add(box);
+            }
+            _schedOwn = _parent == null || s.Schedule != null;
+            FillSchedule(_schedOwn ? s.Schedule : ExportNodes.ScheduleOf(_parent));
+        }
+
+        /// <summary>В поля; нет расписания — по умолчанию (сегодня в 22:00, каждую неделю), «включено» снято.</summary>
+        private void FillSchedule(ExportSchedule x)
+        {
+            _schedFilling = true;
+            var v = x ?? ExportSchedule.New(DateTime.Now);
+            SchedOn.IsChecked = x != null && x.On;
+            SchedDate.Text = v.Start.ToString("dd.MM.yyyy");
+            SchedTime.Text = v.Start.ToString("HH:mm");
+            SchedRepeat.SelectedIndex = v.Every > 0 ? 1 : 0;
+            SchedEvery.Text = Math.Max(1, v.Every).ToString();
+            SchedUnit.SelectedIndex = Math.Max(0, Array.IndexOf(ExportSchedule.Units, v.Unit));
+            var days = v.WeekDays;
+            foreach (var b in _schedDays) b.IsChecked = days.Contains((int)b.Tag);
+            SchedNever.IsChecked = v.Until == null && v.Count <= 0;
+            SchedUntilOn.IsChecked = v.Until != null;
+            SchedCountOn.IsChecked = v.Until == null && v.Count > 0;
+            SchedUntil.Text = v.Until?.ToString("dd.MM.yyyy") ?? "";
+            SchedCount.Text = v.Count > 0 ? v.Count.ToString() : "";
+            _schedFilling = false;
+        }
+
+        private static bool TryTime(string text, out TimeSpan time) =>
+            TimeSpan.TryParseExact((text ?? "").Trim(), new[] { @"h\:mm", @"hh\:mm" }, System.Globalization.CultureInfo.InvariantCulture, out time)
+            && time < TimeSpan.FromDays(1);
+
+        /// <summary>Из полей; что не так — в problem (тогда null).</summary>
+        private ExportSchedule ReadSchedule(out string problem)
+        {
+            problem = null;
+            var date = DateOf(SchedDate);
+            if (date == null) problem = "Расписание: дата начала — дд.мм.гггг.";
+            else if (!TryTime(SchedTime.Text, out _)) problem = "Расписание: время — чч:мм, например 22:00.";
+            if (problem != null) return null;
+            TryTime(SchedTime.Text, out var time);
+            var x = new ExportSchedule { On = SchedOn.IsChecked == true, Start = date.Value + time };
+            if (SchedRepeat.SelectedIndex == 1)
+            {
+                if (!int.TryParse(SchedEvery.Text.Trim(), out var every) || every < 1)
+                {
+                    problem = "Расписание: «каждые» — число от 1.";
+                    return null;
+                }
+                x.Every = every;
+                x.Unit = ExportSchedule.Units[Math.Max(0, SchedUnit.SelectedIndex)];
+                if (x.Unit == ExportSchedule.Week) x.Days = _schedDays.Where(b => b.IsChecked == true).Select(b => (int)b.Tag).ToList();
+                if (SchedUntilOn.IsChecked == true)
+                {
+                    x.Until = DateOf(SchedUntil);
+                    if (x.Until == null) problem = "Расписание: «до» — дата дд.мм.гггг.";
+                }
+                else if (SchedCountOn.IsChecked == true)
+                {
+                    if (!int.TryParse(SchedCount.Text.Trim(), out var count) || count < 1) problem = "Расписание: «после … запусков» — число от 1.";
+                    else x.Count = count;
+                }
+            }
+            problem = problem ?? x.Problem();
+            return problem == null ? x : null;
+        }
+
+        /// <summary>Своё расписание строки для сохранения: от строки выше — null; у задачи без расписания (не включали) — null.</summary>
+        private ExportSchedule CollectSchedule()
+        {
+            if (!_schedOwn) return null;
+            var x = ReadSchedule(out _);
+            if (_parent == null && x != null && !x.On && _task.Settings.Schedule == null) return null;
+            return x;
+        }
+
+        /// <summary>Какое расписание будет у строки после сохранения — своё или от строки выше.</summary>
+        private ExportSchedule EffectiveSchedule() => _schedOwn ? ReadSchedule(out _) : ExportNodes.ScheduleOf(_parent);
+
+        private void ShowSchedule()
+        {
+            if (!_ready) return;
+            SchedOn.IsEnabled = _schedOwn;
+            var on = _schedOwn && SchedOn.IsChecked == true;
+            var repeat = SchedRepeat.SelectedIndex == 1;
+            SchedBody.IsEnabled = on;
+            SchedBody.Opacity = _schedOwn && SchedOn.IsChecked != true ? 0.55 : 1;
+            SchedEvery.Visibility = SchedUnit.Visibility = repeat ? Visibility.Visible : Visibility.Collapsed;
+            SchedDays.Visibility = repeat && SchedUnit.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+            SchedEndRow.Visibility = repeat ? Visibility.Visible : Visibility.Collapsed;
+            SchedUntil.IsEnabled = SchedUntilPick.IsEnabled = SchedUntilOn.IsChecked == true;
+            SchedCount.IsEnabled = SchedCountOn.IsChecked == true;
+            // «каждые 2 недели», «каждые 5 недель»
+            var n = int.TryParse(SchedEvery.Text.Trim(), out var every) && every > 0 ? every : 1;
+            var forms = new[] { new[] { "час", "часа", "часов" }, new[] { "день", "дня", "дней" }, new[] { "неделю", "недели", "недель" }, new[] { "месяц", "месяца", "месяцев" } };
+            for (var i = 0; i < 4; i++) ((ComboBoxItem)SchedUnit.Items[i]).Content = ExportTask.Word(n, forms[i][0], forms[i][1], forms[i][2]);
+            var c = int.TryParse(SchedCount.Text.Trim(), out var count) && count > 0 ? count : 5;
+            SchedCountWord.Text = ExportTask.Word(c, "запуска", "запусков", "запусков");
+            // от строки выше и «Изменить» — как у остальных настроек
+            var owner = _parent == null ? null : ExportNodes.OwnerOf(_parent, x => x.Schedule);
+            var source = owner == null ? "у строк выше расписания нет" : "от «" + owner.Name + "»";
+            SchedFrom.Text = _schedOwn ? "" : source;
+            SchedLink.Content = _schedOwn ? "Вернуть " + (owner == null ? "(без расписания)" : source) : "Изменить";
+            SchedLink.Visibility = _parent == null ? Visibility.Collapsed : Visibility.Visible;
+            SchedNext.Text = ScheduleNote();
+            ShowSectionSummaries();
+        }
+
+        /// <summary>«Ближайшие: пт 20.11 22:00 · пт 27.11 22:00 · …» — проверка словами, что настроено то, что хотел.</summary>
+        private string ScheduleNote()
+        {
+            ExportSchedule x;
+            string problem = null;
+            if (_schedOwn) x = ReadSchedule(out problem);
+            else x = ExportNodes.ScheduleOf(_parent);
+            if (problem != null) return problem;
+            if (x == null) return _parent == null ? "Расписания нет — выгрузка только по ▷." : "У строк выше расписания нет — выгрузка только по ▷.";
+            if (!x.On) return _parent == null || _schedOwn ? "Выключено — по расписанию не выполняется." : "У строки выше расписание выключено.";
+            var next = x.Upcoming(DateTime.Now, 3);
+            return x.Describe() + ". " + (next.Count == 0 ? "Запусков больше нет." : "Ближайшие: " + string.Join(" · ", next.Select(ExportSchedule.Full)) + (x.Every > 0 && next.Count == 3 ? " …" : ""));
+        }
+
+        private void Sched_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_schedFilling) return;
+            ShowSchedule();
+            Changed();
+        }
+
+        private void SchedLink_Click(object sender, RoutedEventArgs e)
+        {
+            _schedOwn = !_schedOwn;
+            var inherited = ExportNodes.ScheduleOf(_parent);
+            if (_schedOwn)
+            {
+                // своё — от того, что было сверху, включённое (обычно меняют время или выключают)
+                var start = inherited?.Clone() ?? ExportSchedule.New(DateTime.Now);
+                start.On = true;
+                FillSchedule(start);
+            }
+            else FillSchedule(inherited);
+            ShowSchedule();
+            Changed();
+        }
+
+        /// <summary>Расписание: что не так в полях (своё и включено).</summary>
+        private string ValidateSchedule()
+        {
+            if (!_schedOwn || SchedOn.IsChecked != true) return null;
+            ReadSchedule(out var problem);
+            return problem;
+        }
+
+        /// <summary>
+        /// Пересохранение по расписанию — без вопроса; согласие — здесь, при сохранении (разработчик, 18.11.2026): расписание включено
+        /// (изменилось или пересохранение только что включили) и в ветке есть пересохранение.
+        /// </summary>
+        private bool ResaveConsent(ExportSchedule before)
+        {
+            var after = EffectiveSchedule();
+            if (after == null || !after.On) return true;
+            var resaveBefore = _task.Self().Any(t => t.Settings.Resave);
+            var resaveAfter = Resave.IsChecked == true || _task.Self().Any(t => t != _task && t.Settings.Resave);
+            if (!resaveAfter || ExportSchedule.Same(before, after) && resaveBefore) return true;
+            var next = after.NextAfter(DateTime.Now);
+            var text = "По расписанию модели будут пересохраняться на место без вопроса" + (next != null ? $" (ближайший запуск — {ExportSchedule.Full(next.Value)})" : "") + ".\n\n" +
+                       "У коллег, которые работают с этими моделями, несинхронизированные изменения пропадут, локальные копии придётся создать заново. " +
+                       "Пусть к этому времени все синхронизируются и закрывают модели.\n\nСохранить расписание?";
+            return MessageBox.Show(Owner, text, "Расписание и пересохранение", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+        }
+
+        // ── разделы сворачиваются (разработчик, 18.11.2026): что свёрнуто — на компьютере, одно на все задачи ──
+
+        private static HashSet<string> _folded;
+        private static string FoldedPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "RAS_v_2.0", "RAS-Clash Analysis", "Свёрнутые разделы.txt");
+        private readonly List<(string Title, StackPanel Body, TextBlock Arrow, TextBlock Summary)> _sections =
+            new List<(string, StackPanel, TextBlock, TextBlock)>();
+
+        private static HashSet<string> Folded()
+        {
+            if (_folded != null) return _folded;
+            _folded = new HashSet<string>();
+            try
+            {
+                if (File.Exists(FoldedPath))
+                    foreach (var line in File.ReadAllLines(FoldedPath)) if (line.Trim().Length > 0) _folded.Add(line.Trim());
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                // не прочитался — всё развёрнуто
+            }
+            return _folded;
+        }
+
+        private static void SaveFolded()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(FoldedPath));
+                File.WriteAllLines(FoldedPath, _folded);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                // не записалось — до закрытия Revit помнится и так
+            }
+        }
+
+        /// <summary>Заголовок раздела и всё под ним до следующего — в свой блок; щелчок по заголовку — свернуть / развернуть.</summary>
+        private void MakeSections()
+        {
+            var head = (Style)FindResource("SectionHead");
+            var all = Sections.Children.Cast<UIElement>().ToList();
+            Sections.Children.Clear();
+            StackPanel body = null;
+            foreach (var c in all)
+            {
+                if (c is Border b && b.Style == head)
+                {
+                    body = new StackPanel();
+                    Sections.Children.Add(b);
+                    Sections.Children.Add(body);
+                    Wire(b, body);
+                    continue;
+                }
+                if (body == null) Sections.Children.Add(c);
+                else body.Children.Add(c);
+            }
+            foreach (var s in _sections) Fold(s.Title, Folded().Contains(s.Title), false);
+        }
+
+        private void Wire(Border head, StackPanel body)
+        {
+            var title = head.Child as TextBlock ?? (head.Child as Panel)?.Children.OfType<TextBlock>().FirstOrDefault(t => t.Style == (Style)FindResource("SectionTitle"));
+            if (title == null) return;
+            var name = title.Text;
+            var arrow = new TextBlock
+            {
+                FontFamily = new System.Windows.Media.FontFamily("Segoe MDL2 Assets"), FontSize = 10, Width = 18, VerticalAlignment = VerticalAlignment.Center,
+            };
+            arrow.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            var summary = new TextBlock { FontSize = 12, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            summary.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            // стрелка — перед названием, сводка — после него
+            var parent = (Panel)VisualTreeHelperParent(title, head);
+            var row = new DockPanel { LastChildFill = true };
+            if (parent == null)
+            {
+                head.Child = null;
+                DockPanel.SetDock(arrow, Dock.Left);
+                DockPanel.SetDock(title, Dock.Left);
+                row.Children.Add(arrow);
+                row.Children.Add(title);
+                row.Children.Add(summary);
+                head.Child = row;
+            }
+            else
+            {
+                var at = parent.Children.IndexOf(title);
+                parent.Children.Remove(title);
+                DockPanel.SetDock(arrow, Dock.Left);
+                DockPanel.SetDock(title, Dock.Left);
+                row.Children.Add(arrow);
+                row.Children.Add(title);
+                row.Children.Add(summary);
+                parent.Children.Insert(at, row);
+            }
+            head.Background = System.Windows.Media.Brushes.Transparent;
+            head.Cursor = System.Windows.Input.Cursors.Hand;
+            head.ToolTip = "Свернуть или развернуть раздел";
+            head.MouseLeftButtonUp += (s, e) =>
+            {
+                Fold(name, body.Visibility == Visibility.Visible, true);
+                e.Handled = true;
+            };
+            _sections.Add((name, body, arrow, summary));
+        }
+
+        // заголовок «Общее» — DockPanel с «где строка в дереве» справа; остальные — одно название
+        private static object VisualTreeHelperParent(TextBlock title, Border head) => head.Child == title ? null : title.Parent;
+
+        private void Fold(string title, bool folded, bool remember)
+        {
+            foreach (var s in _sections.Where(x => x.Title == title))
+            {
+                s.Body.Visibility = folded ? Visibility.Collapsed : Visibility.Visible;
+                s.Arrow.Text = folded ? "\uE76C" : "\uE70D";
+            }
+            if (remember)
+            {
+                if (folded) Folded().Add(title);
+                else Folded().Remove(title);
+                SaveFolded();
+            }
+            ShowSectionSummaries();
+        }
+
+        /// <summary>Свёрнутый раздел — коротко, что в нём: «Расписание — каждую пт в 22:00», «Модели (72 · 6 откл.)».</summary>
+        private void ShowSectionSummaries()
+        {
+            foreach (var s in _sections)
+            {
+                if (s.Body.Visibility == Visibility.Visible)
+                {
+                    s.Summary.Text = "";
+                    continue;
+                }
+                switch (s.Title)
+                {
+                    case "Расписание":
+                        var x = _schedOwn ? ReadSchedule(out _) : ExportNodes.ScheduleOf(_parent);
+                        s.Summary.Text = x == null ? "нет" : !x.On ? "выключено" : x.Describe();
+                        break;
+                    case "Модели":
+                        s.Summary.Text = ModelsTotal.Text;
+                        break;
+                    default:
+                        s.Summary.Text = "";
+                        break;
+                }
+            }
+        }
+
         /// <summary>Что не так в окне — первой ошибкой; null — всё верно.</summary>
         private string Validate()
         {
@@ -1565,6 +1910,8 @@ namespace RASv2.ClashAnalysis.UI
                     return "Отредактированные модели: начало периода позже конца.";
             }
             if (_hasView && _view.Own && ViewName.Text.Trim().Length == 0) return "Нужно имя вида для выгрузки.";
+            var schedule = ValidateSchedule();
+            if (schedule != null) return schedule;
             return (_testsOwn ? ExportNodes.CheckTestsFiles(_tests.Select(r => r.Path).ToList(), TestNames) : null)
                    ?? (MakeNwf.IsChecked == true ? ExportNodes.CheckNwfName(NwfNameText()) : null)
                    ?? (_nwc.Own ? ExportNodes.CheckNwcFolder(NwcFolder.Text) : null)

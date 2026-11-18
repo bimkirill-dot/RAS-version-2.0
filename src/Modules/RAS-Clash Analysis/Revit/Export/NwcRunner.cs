@@ -29,6 +29,17 @@ namespace RASv2.ClashAnalysis.Export
     }
 
     /// <summary>
+    /// Запуск по расписанию — без человека (разработчик, 18.11.2026): вопросов нет — пересохранение идёт (согласие дано при сохранении
+    /// расписания), нет готовых NWC — без них, файл проверок изменился — проверки не заменяются (только прогон); что сказать человеку
+    /// — в Notes, не начато — в Refused.
+    /// </summary>
+    internal sealed class Unattended
+    {
+        public string Refused;
+        public List<string> Notes { get; } = new List<string>();
+    }
+
+    /// <summary>
     /// «Запустить» у строки «Задач выгрузки»: план (что выгружать, что нет и почему, несостыковки) → сразу журнал → NWC (свои и
     /// фоновых Revit) → NWF → копия журнала в папку задачи. Ход — в окно хода (ExportRunWindow; убиралось в список задач и
     /// вернулось 07.11.2026). Журналы — %LocalAppData%\RAS_v_2.0\Logs\Выгрузка NWC (у каждого свои) и
@@ -44,9 +55,9 @@ namespace RASv2.ClashAnalysis.Export
         /// <param name="tasks">Строки запуска: одна — ▷ у строки; несколько — «Запустить вместе» (11.11.2026): одна NWC — один раз, та же
         /// модель у другой задачи в другой папке — копией (NwcRunPlan.Merge), NWF — у каждой свои.</param>
         public static RunOutcome Run(Window owner, IRunView view, UIApplication ui, IList<ExportTask> tasks, ExportSettings common, int year,
-            ICollection<string> only, Action<List<NwcProgress>, string> planned)
+            ICollection<string> only, Action<List<NwcProgress>, string> planned, Unattended unattended = null)
         {
-            var s = Begin(owner, ui, tasks, common, year, only, planned, false);
+            var s = Begin(owner, ui, tasks, common, year, only, planned, false, unattended);
             if (s == null) return null;
             try
             {
@@ -70,11 +81,16 @@ namespace RASv2.ClashAnalysis.Export
         /// </summary>
         /// <returns>null — не начато (причина показана).</returns>
         public static Session Begin(Window owner, UIApplication ui, IList<ExportTask> tasks, ExportSettings common, int year,
-            ICollection<string> only, Action<List<NwcProgress>, string> planned, bool background)
+            ICollection<string> only, Action<List<NwcProgress>, string> planned, bool background, Unattended unattended = null)
         {
             const string title = "Выгрузка NWC";
             if (ui == null)
             {
+                if (unattended != null)
+                {
+                    unattended.Refused = "выгрузка работает только в Revit";
+                    return null;
+                }
                 MessageBox.Show(owner, "Выгрузка работает только в Revit.", title, MessageBoxButton.OK, MessageBoxImage.Information);
                 return null;
             }
@@ -117,7 +133,9 @@ namespace RASv2.ClashAnalysis.Export
                            "\n\nУ коллег, которые работают с этими моделями, прежние локальные копии перестанут синхронизироваться: " +
                            "несинхронизированные изменения пропадут, локальные копии придётся создать заново. Пусть все синхронизируются и закроют модели.\n\n" +
                            "Перед заменой прежние модели копируются в папку резервных копий: " + resave[0].BackupDir + "\n\nПродолжить?";
-                if (MessageBox.Show(owner, text, "Пересохранение моделей", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                if (unattended != null)
+                    notes.Add($"По расписанию: пересохранение {resave.Count} {ExportTask.ModelsWord(resave.Count)} — без вопроса (согласие — при сохранении расписания)");
+                else if (MessageBox.Show(owner, text, "Пересохранение моделей", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                     return null;
             }
             // готовой NWC нет ни у подрядчика, ни в папке — спросить (разработчик, 12.11.2026: «такой NWC больше нет — всё равно выгрузить?»)
@@ -127,10 +145,17 @@ namespace RASv2.ClashAnalysis.Export
                 var text = $"Нет {lost.Count} {(lost.Count == 1 ? "готовой NWC" : "готовых NWC")} — ни файла подрядчика, ни NWC в папке:\n" +
                            string.Join("\n", lost.Take(15).Select(j => "• " + j.Ready)) + (lost.Count > 15 ? "\n…" : "") +
                            "\n\nNWF соберутся без них. Всё равно выгрузить?";
-                if (MessageBox.Show(owner, text, "Готовые NWC", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                if (unattended != null)
+                {
+                    var line = $"Нет {lost.Count} {(lost.Count == 1 ? "готовой NWC" : "готовых NWC")} — NWF собраны без них: " +
+                               string.Join(", ", lost.Take(5).Select(j => Path.GetFileName(j.Ready))) + (lost.Count > 5 ? "…" : "");
+                    notes.Add("По расписанию: " + line);
+                    unattended.Notes.Add(line);
+                }
+                else if (MessageBox.Show(owner, text, "Готовые NWC", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                     return null;
             }
-            foreach (var t in tasks) AskTests(owner, t, nwfPlans.Where(n => nwfOf[n] == t).ToList());
+            foreach (var t in tasks) AskTests(owner, t, nwfPlans.Where(n => nwfOf[n] == t).ToList(), unattended);
             var todo = jobs.Count(j => j.Skip == null) + nwfPlans.Count(n => n.Skip == null);
             if (todo == 0)
             {
@@ -138,7 +163,8 @@ namespace RASv2.ClashAnalysis.Export
                     ? (tasks.Count == 1 ? "у «" + task.Name + "» и её подзадач нет моделей." : "у выбранных строк нет моделей.") : "всё пропускается:\n" +
                           string.Join("\n", jobs.Select(j => "• " + j.ModelName + " — " + j.Skip)
                               .Concat(nwfPlans.Select(n => "• " + ExportNodes.FileName(n.NwfPath) + " — " + n.Skip)));
-                MessageBox.Show(owner, "Выгружать нечего: " + why, title, MessageBoxButton.OK, MessageBoxImage.Information);
+                if (unattended != null) unattended.Refused = "выгружать нечего: " + why;
+                else MessageBox.Show(owner, "Выгружать нечего: " + why, title, MessageBoxButton.OK, MessageBoxImage.Information);
                 return null;
             }
 
@@ -155,7 +181,8 @@ namespace RASv2.ClashAnalysis.Export
             catch (Exception ex)
             {
                 RASv2.Core.Log.Write("ClashAnalysis", "Выгрузка NWC: журнал не создан — " + journalPath, ex);
-                MessageBox.Show(owner, "Журнал выгрузки не создался: " + ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+                if (unattended != null) unattended.Refused = "журнал выгрузки не создался: " + ex.Message;
+                else MessageBox.Show(owner, "Журнал выгрузки не создался: " + ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
                 return null;
             }
             var outcome = new RunOutcome { Journal = journalPath, Started = DateTime.Now };
@@ -314,7 +341,7 @@ namespace RASv2.ClashAnalysis.Export
         /// Файл проверок строки сменился с прошлой сборки её NWF — спросить (разработчик, 08.11.2026): «Да» — проверки в NWF заменятся
         /// новыми (результаты, статусы и комментарии прежних коллизий пропадут), «Нет» — прежние остаются, только прогон.
         /// </summary>
-        private static void AskTests(Window owner, ExportTask task, List<NwfPlan> plans)
+        private static void AskTests(Window owner, ExportTask task, List<NwfPlan> plans, Unattended unattended)
         {
             var path = RunStates.PathOf(task);
             if (path == null) return;
@@ -329,6 +356,13 @@ namespace RASv2.ClashAnalysis.Export
                            (was.Files.Count > 0 ? "Было: " + string.Join(", ", was.Files.Select(Path.GetFileName)) + "\n" : "") +
                            $"\nПроверки в NWF «{Path.GetFileName(p.NwfPath)}» заменятся новыми — результаты, статусы и комментарии прежних коллизий пропадут.\n\n" +
                            "Да — заменить. Нет — оставить прежние проверки (только прогон).";
+                // по расписанию — не заменять: прежние статусы и комментарии в NWF не пропадают (разработчик, 18.11.2026)
+                if (unattended != null)
+                {
+                    p.ReplaceTests = false;
+                    unattended.Notes.Add($"Проверки не заменены у «{p.Row.Name}»: файл проверок изменился — заменить можно ▷ вручную");
+                    continue;
+                }
                 p.ReplaceTests = MessageBox.Show(owner, text, "Файл проверок изменился", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                     MessageBoxResult.No) == MessageBoxResult.Yes;
             }

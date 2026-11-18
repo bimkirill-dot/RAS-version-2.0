@@ -680,6 +680,106 @@ namespace RASv2.Tests
                     if (File.Exists(tmp)) File.Delete(tmp);
                 }
             });
+            yield return Case("расписание: повтор каждые N часов / дней / недель / месяцев, дни недели, окончание; словами (18.11.2026)", () =>
+            {
+                var fri = new DateTime(2026, 11, 20, 22, 0, 0);
+                var w = new ExportSchedule { Start = fri, Every = 1, Unit = ExportSchedule.Week, Days = new List<int> { 5 } };
+                var up = w.Upcoming(fri.AddMinutes(-1), 3);
+                Check(up.Count == 3 && up[0] == fri && up[1] == fri.AddDays(7) && up[2] == fri.AddDays(14), "каждую пятницу: " + string.Join(", ", up));
+                Check(w.Describe() == "Каждую неделю по пт в 22:00, с 20.11.2026, без окончания", w.Describe());
+                var two = new ExportSchedule { Start = fri, Every = 2, Unit = ExportSchedule.Week, Days = new List<int> { 5, 1 } };
+                var t2 = two.Upcoming(fri.AddMinutes(-1), 4);
+                Check(t2[0] == fri && t2[1] == new DateTime(2026, 11, 30, 22, 0, 0) && t2[2] == new DateTime(2026, 12, 4, 22, 0, 0)
+                      && t2[3] == new DateTime(2026, 12, 14, 22, 0, 0), "каждые 2 недели по пн и пт, понедельник до начала — мимо: " + string.Join(", ", t2));
+                var days = new ExportSchedule { Start = fri, Every = 2, Unit = ExportSchedule.Day, Until = new DateTime(2026, 12, 31) };
+                var all = days.Times().ToList();
+                Check(all.Count == 21 && all.Last() == new DateTime(2026, 12, 30, 22, 0, 0), "каждые 2 дня до 31.12: " + all.Count);
+                Check(days.Describe() == "Каждые 2 дня в 22:00, с 20.11.2026, до 31.12.2026", days.Describe());
+                var hours = new ExportSchedule { Start = fri, Every = 3, Unit = ExportSchedule.Hour, Count = 3 };
+                Check(hours.Times().SequenceEqual(new[] { fri, fri.AddHours(3), fri.AddHours(6) }), "каждые 3 часа, 3 запуска");
+                Check(hours.Describe() == "Каждые 3 часа, с 20.11.2026 22:00, 3 запуска", hours.Describe());
+                var month = new ExportSchedule { Start = new DateTime(2027, 1, 31, 10, 0, 0), Every = 1, Unit = ExportSchedule.Month };
+                var m = month.Upcoming(month.Start, 2);
+                Check(m[0] == new DateTime(2027, 2, 28, 10, 0, 0) && m[1] == new DateTime(2027, 3, 31, 10, 0, 0), "31-е — в феврале последнее, в марте снова 31-е");
+                var once = new ExportSchedule { Start = fri };
+                Check(once.Times().Count() == 1 && once.NextAfter(fri) == null && once.Describe() == "Один раз — 20.11.2026 в 22:00", once.Describe());
+                Check(w.LastBetween(fri, fri.AddDays(20)) == fri.AddDays(14) && w.LastBetween(fri, fri.AddDays(6)) == null, "последний в промежутке");
+                var now = new DateTime(2026, 11, 18, 10, 0, 0);
+                Check(ExportSchedule.Short(fri, now) == "пт 22:00" && ExportSchedule.Short(now.AddHours(12), now) == "сегодня 22:00"
+                      && ExportSchedule.Short(new DateTime(2026, 12, 5, 22, 0, 0), now) == "05.12", "коротко для списка");
+                Check(new ExportSchedule { Start = fri, Every = 1, Unit = ExportSchedule.Day, Until = fri.AddDays(-1) }.Problem() != null, "«до» раньше начала");
+                Check(new ExportSchedule().Problem() != null && w.Problem() == null, "без начала — нельзя");
+                Check(ExportSchedule.New(now).Start == new DateTime(2026, 11, 18, 22, 0, 0) && ExportSchedule.New(now.AddHours(13)).Start == new DateTime(2026, 11, 19, 22, 0, 0), "новое — сегодня в 22:00, прошло — завтра");
+                // в файле задачи — туда и обратно
+                var top = ExportTask.NewTop("Арман");
+                top.Settings.Schedule = two.Clone();
+                var tmp = Path.Combine(Path.GetTempPath(), "ras-tests-" + Guid.NewGuid().ToString("N") + ".json");
+                try
+                {
+                    ExportFiles.Save(tmp, ExportFiles.FromTop(top));
+                    var back = ExportFiles.ToTop(ExportFiles.Load(tmp).ProjectData, new string[0]);
+                    Check(ExportSchedule.Same(back.Settings.Schedule, two) && back.Settings.Schedule.Start == fri, "в файле: " + back.Settings.Schedule?.Signature);
+                }
+                finally
+                {
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                }
+            });
+            yield return Case("расписание: подзадачи — от задачи или своё; пора / пропущено; запись планировщику Windows (18.11.2026)", () =>
+            {
+                var fri = new DateTime(2026, 11, 20, 22, 0, 0);
+                var top = ExportTask.NewTop("Арман");
+                top.StoreId = "a1";
+                var s1 = top.Add(new ExportTask { Name = "S01" });
+                var s2 = top.Add(new ExportTask { Name = "S02" });
+                var s3 = top.Add(new ExportTask { Name = "S03" });
+                top.Settings.Schedule = new ExportSchedule { Start = fri, Every = 1, Unit = ExportSchedule.Week, Days = new List<int> { 5 } };
+                Check(ScheduleBook.Parts(top).SequenceEqual(new[] { top }), "своих у подзадач нет — вся задача, как ▷");
+                Check(ExportSchedule.Same(ExportNodes.ScheduleOf(s2), top.Settings.Schedule), "подзадача — от задачи");
+                s1.Settings.Schedule = new ExportSchedule { Start = fri, Every = 1, Unit = ExportSchedule.Day, On = false };
+                s3.Settings.Skipped = true;
+                Check(ScheduleBook.Parts(top).SequenceEqual(new[] { s2 }), "своё у S01 (выключено) и снятая S03 — не в запуске задачи");
+                Check(ScheduleBook.Owners(new[] { top }).SequenceEqual(new[] { top, s1 }), "строки со своим расписанием");
+                Check(ScheduleBook.KeyOf(s1) == "a1/Арман/S01" && ScheduleBook.NameOf(s1) == "Арман › S01", ScheduleBook.KeyOf(s1));
+                var book = new ScheduleFile();
+                var now = new DateTime(2026, 11, 18, 10, 0, 0);
+                ScheduleBook.Sync(book, new[] { top }, now);
+                Check(book.Entries.Count == 2 && book.Entries.All(e => e.Handled == now), "записи — с этого момента");
+                Check(ScheduleBook.Due(book, new[] { top }, now).Count == 0, "ещё рано");
+                Check(ScheduleBook.Wake(book, new[] { top }, now) == fri, "разбудить — в пятницу 22:00 (выключенное S01 — нет)");
+                var due = ScheduleBook.Due(book, new[] { top }, fri.AddMinutes(3));
+                Check(due.Count == 1 && due[0].Owner == top && due[0].At == fri && !due[0].Missed, "в 22:03 — запустить");
+                due = ScheduleBook.Due(book, new[] { top }, fri.AddHours(12));
+                Check(due.Count == 1 && due[0].Missed && ScheduleBook.MissedOf(book, top, fri.AddHours(12)) == fri, "утром — пропущен");
+                due[0].Entry.Handled = due[0].At;
+                Check(ScheduleBook.Due(book, new[] { top }, fri.AddHours(12)).Count == 0 && ScheduleBook.NextOf(book, top, fri.AddHours(12)) == fri.AddDays(7),
+                      "«Не выполнять» — до следующей пятницы");
+                // изменили расписание — прошлое не «пропущено»
+                top.Settings.Schedule.Start = fri.AddDays(-7);
+                ScheduleBook.Sync(book, new[] { top }, fri.AddHours(13));
+                Check(ScheduleBook.Due(book, new[] { top }, fri.AddHours(13)).Count == 0, "изменили — считается заново");
+                // строку удалили — запись уходит
+                top.Remove(s1);
+                ScheduleBook.Sync(book, new[] { top }, fri.AddHours(13));
+                Check(book.Entries.Count == 1, "S01 удалена — её записи нет");
+                var tmp = Path.Combine(Path.GetTempPath(), "ras-tests-" + Guid.NewGuid().ToString("N") + ".json");
+                try
+                {
+                    ScheduleBook.Save(book, tmp);
+                    ScheduleBook.Save(book, tmp);
+                    var back = ScheduleBook.Load(tmp);
+                    Check(back.Entries.Count == 1 && back.Entries[0].Key == "a1/Арман" && back.Entries[0].Handled == book.Entries[0].Handled, "файл туда и обратно");
+                }
+                finally
+                {
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                }
+                Check(ScheduleBook.Load(tmp).Entries.Count == 0, "нет файла — пусто");
+                var xml = ScheduleBook.TaskXml(fri, @"C:\Program Files\Autodesk\Revit 2026\Revit.exe", @"DOM\ivan");
+                Check(xml.Contains("<StartBoundary>2026-11-20T22:00:00</StartBoundary>") && xml.Contains("InteractiveToken")
+                      && xml.Contains("set RAS_SCHEDULE=1&amp;&amp; start \"\" /min \"C:\\Program Files\\Autodesk\\Revit 2026\\Revit.exe\" /nosplash")
+                      && xml.Contains("<UserId>DOM\\ivan</UserId>") && xml.Contains("<StartWhenAvailable>false</StartWhenAvailable>") && xml.IndexOf("utf-16", StringComparison.OrdinalIgnoreCase) > 0, xml);
+            });
             yield return Case("ширина столбцов таблицы моделей мышью: место — у резиновых, не уже 40; файл туда и обратно (18.11.2026)", () =>
             {
                 var c = new ModelColumns();

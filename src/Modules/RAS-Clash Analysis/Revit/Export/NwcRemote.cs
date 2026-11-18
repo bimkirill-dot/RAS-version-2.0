@@ -81,6 +81,8 @@ namespace RASv2.ClashAnalysis.Export
                 UseShellExecute = false, WindowStyle = ProcessWindowStyle.Minimized, WorkingDirectory = Path.GetDirectoryName(exe),
             };
             info.EnvironmentVariables[NwcWorkers.EnvVar] = Year.ToString();
+            // фоновый Revit, запущенный из Revit по расписанию, — только выгрузчик
+            info.EnvironmentVariables.Remove(ScheduleBook.EnvVar);
             _process = Process.Start(info);
             _j.Line($"Revit {Year}: запущен фоновый (процесс {_process?.Id}), свёрнут; откроется примерно за минуту");
         }

@@ -119,6 +119,8 @@ namespace RASv2.Core
             if (!WhatsNew.ShouldShow(BuildId, Channel, notes, seen)) return;
             // Revit, запущенный плагином фоновым выгрузчиком NWC (RAS-Clash Analysis, RAS_NWC_WORKER): окно ждало бы человека
             if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RAS_NWC_WORKER"))) return;
+            // и Revit, открытый планировщиком Windows для выгрузки по расписанию (RAS-Clash Analysis, RAS_SCHEDULE, 18.11.2026)
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RAS_SCHEDULE"))) return;
             _events.Idling.Add(Tag, (s, e) =>
             {
                 if (_whatsNewShown) return;

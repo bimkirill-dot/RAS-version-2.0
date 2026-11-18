@@ -198,7 +198,9 @@
 
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <!-- колонки подписи и «от «…»» — по самому длинному тексту, одинаковые во всех строках; поля — на остальное -->
-            <StackPanel Margin="20,0,20,16" Grid.IsSharedSizeScope="True">
+            <!-- разделы сворачиваются (разработчик, 18.11.2026: «разделов накопилось — для экономии»): в коде заголовок и всё под ним до
+                 следующего — в свой блок (Sections) -->
+            <StackPanel x:Name="Sections" Margin="20,0,20,16" Grid.IsSharedSizeScope="True">
 
                 <!-- ══ Общее ══ -->
                 <Border Style="{StaticResource SectionHead}" Margin="0,10,0,8">
@@ -229,6 +231,87 @@
                         <TextBlock x:Name="FolderFrom" Style="{StaticResource From}" />
                         <Button x:Name="FolderLink" Style="{StaticResource SideLink}" />
                     </StackPanel>
+                </Grid>
+
+                <!-- ══ Расписание — первым после «Общего», перед «Моделями» (разработчик, 18.11.2026; DECISIONS.md модуля, «Расписание задач»):
+                     начало; повтор — не повторять или каждые N часов / дней / недель / месяцев (недели — по дням); окончание; ближайшие словами.
+                     У подзадачи — от строки выше, «Изменить» — своё (в том числе выключенное: «не выполнять по расписанию») ══ -->
+                <Border Style="{StaticResource SectionHead}">
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="Расписание" />
+                </Border>
+                <Grid Style="{StaticResource RowGrid}">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" SharedSizeGroup="Cap" /><ColumnDefinition /><ColumnDefinition Width="36" /><ColumnDefinition Width="Auto" SharedSizeGroup="Side" /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <TextBlock Style="{StaticResource Cap}" Text="Расписание" />
+                    <DockPanel Grid.Column="1" Style="{StaticResource FirstLine}">
+                        <CheckBox x:Name="SchedOn" Content="включено" VerticalAlignment="Center" Checked="Sched_Changed" Unchecked="Sched_Changed"
+                                  ToolTip="Снято — по расписанию не выполняется, настройки остаются" />
+                    </DockPanel>
+                    <StackPanel Style="{StaticResource Side}">
+                        <TextBlock x:Name="SchedFrom" Style="{StaticResource From}" />
+                        <Button x:Name="SchedLink" Style="{StaticResource SideLink}" Click="SchedLink_Click" />
+                    </StackPanel>
+                </Grid>
+                <StackPanel x:Name="SchedBody">
+                    <Grid Style="{StaticResource RowGrid}">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" SharedSizeGroup="Cap" /><ColumnDefinition /><ColumnDefinition Width="36" /><ColumnDefinition Width="Auto" SharedSizeGroup="Side" /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <TextBlock Style="{StaticResource Cap}" Text="Начало" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                            <TextBox x:Name="SchedDate" Width="96" TextChanged="Sched_Changed" ToolTip="дд.мм.гггг" />
+                            <Button x:Name="SchedDatePick" Style="{StaticResource IconButton}" Content="&#xE787;" Margin="2,0,10,0"
+                                    Tag="{Binding ElementName=SchedDate}" Click="PickDate_Click" ToolTip="Календарь" />
+                            <TextBox x:Name="SchedTime" Width="64" TextChanged="Sched_Changed" ToolTip="Время — чч:мм, например 22:00" />
+                        </StackPanel>
+                    </Grid>
+                    <Grid Style="{StaticResource RowGrid}">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" SharedSizeGroup="Cap" /><ColumnDefinition /><ColumnDefinition Width="36" /><ColumnDefinition Width="Auto" SharedSizeGroup="Side" /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <TextBlock Style="{StaticResource Cap}" Text="Повторять" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Top">
+                            <WrapPanel>
+                                <ComboBox x:Name="SchedRepeat" Width="140" MinHeight="28" VerticalContentAlignment="Center" Margin="0,0,8,0"
+                                          SelectionChanged="Sched_Changed">
+                                    <ComboBoxItem Content="не повторять" />
+                                    <ComboBoxItem Content="каждые" />
+                                </ComboBox>
+                                <TextBox x:Name="SchedEvery" Width="48" Margin="0,0,8,0" TextChanged="Sched_Changed" ToolTip="Через сколько — число от 1" />
+                                <ComboBox x:Name="SchedUnit" Width="110" MinHeight="28" VerticalContentAlignment="Center" SelectionChanged="Sched_Changed">
+                                    <ComboBoxItem Content="часов" />
+                                    <ComboBoxItem Content="дней" />
+                                    <ComboBoxItem Content="недель" />
+                                    <ComboBoxItem Content="месяцев" />
+                                </ComboBox>
+                            </WrapPanel>
+                            <!-- дни недели — у «недель»; не выбран ни один — день начала -->
+                            <WrapPanel x:Name="SchedDays" Margin="0,8,0,0" ToolTip="По каким дням недели; ни одного — в день начала" />
+                        </StackPanel>
+                    </Grid>
+                    <Grid x:Name="SchedEndRow" Style="{StaticResource RowGrid}">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" SharedSizeGroup="Cap" /><ColumnDefinition /><ColumnDefinition Width="36" /><ColumnDefinition Width="Auto" SharedSizeGroup="Side" /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <TextBlock Style="{StaticResource Cap}" Text="Окончание" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Top">
+                            <RadioButton x:Name="SchedNever" GroupName="SchedEnd" Content="никогда" Margin="0,6,0,4" Checked="Sched_Changed" />
+                            <StackPanel Orientation="Horizontal" Margin="0,2">
+                                <RadioButton x:Name="SchedUntilOn" GroupName="SchedEnd" Content="до" Width="64" VerticalAlignment="Center" Checked="Sched_Changed" />
+                                <TextBox x:Name="SchedUntil" Width="96" TextChanged="Sched_Changed" ToolTip="дд.мм.гггг — последний день, включительно" />
+                                <Button x:Name="SchedUntilPick" Style="{StaticResource IconButton}" Content="&#xE787;" Margin="2,0,0,0"
+                                        Tag="{Binding ElementName=SchedUntil}" Click="PickDate_Click" ToolTip="Календарь" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,2">
+                                <RadioButton x:Name="SchedCountOn" GroupName="SchedEnd" Content="после" Width="64" VerticalAlignment="Center" Checked="Sched_Changed" />
+                                <TextBox x:Name="SchedCount" Width="48" TextChanged="Sched_Changed" ToolTip="Сколько раз выполнить, считая с начала" />
+                                <TextBlock x:Name="SchedCountWord" Text="запусков" Margin="8,0,0,0" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+                <Grid Style="{StaticResource RowGrid}">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" SharedSizeGroup="Cap" /><ColumnDefinition /><ColumnDefinition Width="36" /><ColumnDefinition Width="Auto" SharedSizeGroup="Side" /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <!-- проверка словами: настроено то, что хотел -->
+                    <TextBlock x:Name="SchedNext" Grid.Column="1" Grid.ColumnSpan="3" Style="{StaticResource Note}" TextWrapping="Wrap" />
                 </Grid>
 
                 <!-- ══ Модели — свой раздел (разработчик, 09.11.2026): нужны NWC, выгрузке RVT и пересохранению ══ -->
