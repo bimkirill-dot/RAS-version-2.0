@@ -790,6 +790,24 @@
                         <TextBox Grid.Column="1" x:Name="RvtTrimBox" HorizontalAlignment="Left" Width="160" VerticalAlignment="Top" TextChanged="Any_Changed"
                                  ToolTip="Часть имени модели, после которой всё отрезается; пусто — имя модели как есть" />
                     </Grid>
+                    <!-- что удалять перед сохранением RVT — отдельными пунктами (разработчик, 18.11.2026); галочки — из кода (RvtRemoveChecks) -->
+                    <Grid Style="{StaticResource RowGrid}">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" SharedSizeGroup="Cap" /><ColumnDefinition /><ColumnDefinition Width="36" /><ColumnDefinition Width="Auto" SharedSizeGroup="Side" /></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <TextBlock Style="{StaticResource Cap}" Text="Удалять" />
+                        <WrapPanel Grid.Column="1" Grid.ColumnSpan="2" x:Name="RvtRemoveBox" VerticalAlignment="Top" Margin="0,3,0,0" />
+                    </Grid>
+                    <Grid Style="{StaticResource RowGrid}">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" SharedSizeGroup="Cap" /><ColumnDefinition /><ColumnDefinition Width="36" /><ColumnDefinition Width="Auto" SharedSizeGroup="Side" /></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <TextBlock Style="{StaticResource Cap}" Text="DWG" />
+                        <ComboBox Grid.Column="1" x:Name="RvtDwgBox" HorizontalAlignment="Left" Width="240" MinHeight="28"
+                                  VerticalContentAlignment="Center" VerticalAlignment="Top" SelectionChanged="Any_Changed">
+                            <ComboBoxItem Content="Удалять все" />
+                            <ComboBoxItem Content="Все, кроме тех, что на листах" ToolTip="Остаются DWG на листах и на видах, размещённых на листах" />
+                            <ComboBoxItem Content="Не удалять" />
+                        </ComboBox>
+                    </Grid>
                 </StackPanel>
 
                 <!-- ══ Пересохранение RVT — свой раздел (разработчик, 08.11.2026): на то же место, сжатые, освобождённые ══ -->

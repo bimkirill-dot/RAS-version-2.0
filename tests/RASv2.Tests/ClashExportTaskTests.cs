@@ -642,6 +642,44 @@ namespace RASv2.Tests
                     try { Directory.Delete(dir, true); } catch (IOException) { }
                 }
             });
+            yield return Case("RVT: что удалять — отдельными пунктами; DWG — все / кроме листов / не удалять; прежний файл — всё удаляется (18.11.2026)", () =>
+            {
+                Check(RvtRemove.CadKind("План 1 этаж.dwg") == "dwg" && RvtRemove.CadKind("X.DXF") == "dxf" && RvtRemove.CadKind("a.dgn") == "dgn"
+                      && RvtRemove.CadKind("дом.skp") == "skp" && RvtRemove.CadKind("b.sat") == "sat", "форматы по имени");
+                Check(RvtRemove.CadKind("модель.3dm") == "cad" && RvtRemove.CadKind("Импорт") == "cad" && RvtRemove.CadKind(null) == "cad", "прочие и без расширения");
+                var o = new RvtOptions();
+                Check(RvtRemove.Items.All(i => !i.Keep(o)) && o.Dwg == RvtRemove.DwgAll, "по умолчанию — удалять всё");
+                Check(new[] { "dwg", "dxf", "dgn", "skp", "sat", "cad" }.All(k => RvtRemove.RemovesCad(o, k)), "CAD — удаляются");
+                o.KeepSkp = true;
+                o.Dwg = RvtRemove.DwgKeep;
+                Check(!RvtRemove.RemovesCad(o, "skp") && !RvtRemove.RemovesCad(o, "dwg") && RvtRemove.RemovesCad(o, "dxf"), "SKP и DWG оставить");
+                o.Dwg = RvtRemove.DwgExceptSheets;
+                Check(RvtRemove.RemovesCad(o, "dwg") && RvtRemove.KeepsDwgInstance(o, true) && !RvtRemove.KeepsDwgInstance(o, false), "кроме листов");
+                Check(!RvtRemove.KeepsDwgInstance(new RvtOptions(), true), "«Удалять все» — и на листах");
+                Check(RvtRemove.Describe(o).Contains("DWG — все, кроме тех, что на листах") && RvtRemove.Describe(o).Contains("оставить: SKP"), RvtRemove.Describe(o));
+                // файл туда и обратно; прежний файл без полей — «удалять», как было
+                var tmp = Path.Combine(Path.GetTempPath(), "ras-tests-" + Guid.NewGuid().ToString("N") + ".json");
+                try
+                {
+                    var settings = new ExportSettings();
+                    settings.Rvt.KeepImages = true;
+                    settings.Rvt.Dwg = RvtRemove.DwgExceptSheets;
+                    ExportFiles.Save(tmp, ExportFiles.FromCommon(settings));
+                    var back = ExportFiles.Load(tmp).Settings.Rvt;
+                    Check(back.KeepImages && back.Dwg == RvtRemove.DwgExceptSheets && !back.KeepRevitLinks, "туда и обратно");
+                    var text = File.ReadAllText(tmp);
+                    foreach (var f in new[] { "KeepRevitLinks", "KeepIfc", "KeepImages", "KeepDxf", "KeepDgn", "KeepSkp", "KeepSat", "KeepOtherCad", "KeepPointClouds", "Dwg" })
+                        text = System.Text.RegularExpressions.Regex.Replace(text, "\"" + f + "\"" + @"\s*:\s*[a-z0-9]+\s*,?", "");
+                    text = System.Text.RegularExpressions.Regex.Replace(text, @",\s*}", "}");
+                    File.WriteAllText(tmp, text);
+                    back = ExportFiles.Load(tmp).Settings.Rvt;
+                    Check(RvtRemove.Items.All(i => !i.Keep(back)) && back.Dwg == RvtRemove.DwgAll, "прежний файл — удалять всё");
+                }
+                finally
+                {
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                }
+            });
             yield return Case("«Открыть папку» у поля пути: до первой метки; нет папки — ближайшая выше (18.11.2026)", () =>
             {
                 var have = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"\\srv\Проекты", @"\\srv\Проекты\NWC", @"C:\" };

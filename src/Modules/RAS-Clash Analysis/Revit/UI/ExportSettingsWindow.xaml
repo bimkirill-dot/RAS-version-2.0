@@ -462,12 +462,31 @@
                     </Grid>
                 </Border>
                 <TextBlock x:Name="RvtNameExample" Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="320,6,0,0" />
+                <!-- что удалять перед сохранением RVT — отдельными пунктами (разработчик, 18.11.2026); галочки — из кода (RvtRemoveChecks) -->
+                <Border Style="{StaticResource OptionRow}">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="320" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource OptionName}" Text="Удалять перед сохранением" VerticalAlignment="Top" Margin="0,3,14,0" />
+                        <WrapPanel Grid.Column="1" x:Name="RvtRemoveList" />
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource OptionRow}">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="320" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource OptionName}" Text="Удалять DWG" />
+                        <ComboBox Grid.Column="1" x:Name="RvtDwg" Width="260" HorizontalAlignment="Left">
+                            <ComboBoxItem Content="Удалять все" />
+                            <ComboBoxItem Content="Все, кроме тех, что на листах" ToolTip="Остаются DWG на листах и на видах, размещённых на листах" />
+                            <ComboBoxItem Content="Не удалять" />
+                        </ComboBox>
+                    </Grid>
+                </Border>
 
                 <DockPanel Margin="0,22,0,0">
                     <TextBlock DockPanel.Dock="Left" FontFamily="Segoe MDL2 Assets" FontSize="14" Text="&#xE946;" Foreground="{DynamicResource Muted}"
                                Margin="0,1,8,0" VerticalAlignment="Top" />
                     <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12"
-                               Text="Каждая модель строки открывается отсоединённо (если у строки стоит и NWC — тем же открытием, после NWC), из неё удаляются все связи — Revit, DWG и другие CAD, облака точек, IFC, — три раза выполняется очистка от неиспользуемого, и модель сохраняется в папку RVT строки в своей версии Revit. В Revit 2023 стандартной очистки для плагинов нет — удаляются неиспользуемые семейства и типы; в Revit 2026 — стандартная очистка." />
+                               Text="Каждая модель строки открывается отсоединённо (если у строки стоит и NWC — тем же открытием, после NWC), из неё удаляется то, что отмечено в «Удалять перед сохранением» и «Удалять DWG», — три раза выполняется очистка от неиспользуемого, и модель сохраняется в папку RVT строки в своей версии Revit. В Revit 2023 стандартной очистки для плагинов нет — удаляются неиспользуемые семейства и типы; в Revit 2026 — стандартная очистка." />
                 </DockPanel>
             </StackPanel>
 
