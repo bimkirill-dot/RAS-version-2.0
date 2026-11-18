@@ -139,6 +139,17 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- «Открыть папку» — внутри поля пути справа, и у пути от строки выше (разработчик, 18.11.2026) -->
+        <Style x:Key="OpenFolder" TargetType="Button" BasedOn="{StaticResource IconButton}">
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Margin" Value="0,0,2,0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Content" Value="&#xE8A7;" />
+            <Setter Property="ToolTip" Value="Открыть папку в проводнике" />
+        </Style>
         <Style x:Key="Browse" TargetType="Button" BasedOn="{StaticResource IconButton}">
             <Setter Property="Grid.Column" Value="2" />
             <Setter Property="VerticalAlignment" Value="Top" />
@@ -202,7 +213,10 @@
                     <TextBlock Style="{StaticResource Cap}" Text="Папка задачи" />
                     <Button Grid.Column="2" x:Name="FolderBrowse" Style="{StaticResource Browse}" Click="BrowseProject_Click" />
                     <DockPanel Grid.Column="1" VerticalAlignment="Top">
-                        <TextBox x:Name="Folder" TextChanged="Any_Changed" />
+                        <Grid>
+                            <TextBox x:Name="Folder" Padding="6,0,30,0" TextChanged="Any_Changed" />
+                            <Button Style="{StaticResource OpenFolder}" Tag="{Binding ElementName=Folder}" Click="OpenFolder_Click" />
+                        </Grid>
                     </DockPanel>
                     <StackPanel Style="{StaticResource Side}">
                         <TextBlock x:Name="FolderFrom" Style="{StaticResource From}" />
@@ -401,7 +415,10 @@
                     <Button Grid.Column="2" x:Name="NwcBrowse" Style="{StaticResource Browse}" Tag="{Binding ElementName=NwcFolder}" Click="Browse_Click" />
                     <StackPanel Grid.Column="1">
                         <DockPanel>
-                            <TextBox x:Name="NwcFolder" TextChanged="Any_Changed" />
+                            <Grid>
+                                <TextBox x:Name="NwcFolder" Padding="6,0,30,0" TextChanged="Any_Changed" />
+                                <Button Style="{StaticResource OpenFolder}" Tag="{Binding ElementName=NwcFolder}" Click="OpenFolder_Click" />
+                            </Grid>
                         </DockPanel>
                         <StackPanel x:Name="NwcChips" Orientation="Horizontal" Margin="0,2,0,0">
                             <TextBlock Style="{StaticResource Note}" Text="Метки:" />
@@ -599,7 +616,10 @@
                         <TextBlock Style="{StaticResource Cap}" Text="Папка для NWF" />
                         <Button Grid.Column="2" x:Name="NwfBrowse" Style="{StaticResource Browse}" Tag="{Binding ElementName=NwfFolder}" Click="Browse_Click" />
                         <StackPanel Grid.Column="1">
-                            <TextBox x:Name="NwfFolder" TextChanged="Any_Changed" />
+                            <Grid>
+                                <TextBox x:Name="NwfFolder" Padding="6,0,30,0" TextChanged="Any_Changed" />
+                                <Button Style="{StaticResource OpenFolder}" Tag="{Binding ElementName=NwfFolder}" Click="OpenFolder_Click" />
+                            </Grid>
                             <StackPanel x:Name="NwfChips" Orientation="Horizontal" Margin="0,2,0,0">
                                 <TextBlock Style="{StaticResource Note}" Text="Метки:" />
                                 <Button Style="{StaticResource Chip}" Content="{}{Блок}" Tag="{Binding ElementName=NwfFolder}" Click="Chip_Click" />
@@ -650,7 +670,10 @@
                         <TextBlock Style="{StaticResource Cap}" Text="Папка для отчётов" />
                         <Button Grid.Column="2" x:Name="ReportBrowse" Style="{StaticResource Browse}" Tag="{Binding ElementName=ReportFolder}" Click="Browse_Click" />
                         <StackPanel Grid.Column="1">
-                            <TextBox x:Name="ReportFolder" TextChanged="Any_Changed" />
+                            <Grid>
+                                <TextBox x:Name="ReportFolder" Padding="6,0,30,0" TextChanged="Any_Changed" />
+                                <Button Style="{StaticResource OpenFolder}" Tag="{Binding ElementName=ReportFolder}" Click="OpenFolder_Click" />
+                            </Grid>
                             <StackPanel x:Name="ReportChips" Orientation="Horizontal" Margin="0,2,0,0">
                                 <TextBlock Style="{StaticResource Note}" Text="Метки:" />
                                 <Button Style="{StaticResource Chip}" Content="{}{Дата}" Tag="{Binding ElementName=ReportFolder}" Click="Chip_Click" />
@@ -701,7 +724,10 @@
                         <TextBlock Style="{StaticResource Cap}" Text="Папка для RVT" />
                         <Button Grid.Column="2" x:Name="RvtBrowse" Style="{StaticResource Browse}" Tag="{Binding ElementName=RvtFolder}" Click="Browse_Click" />
                         <StackPanel Grid.Column="1">
-                            <TextBox x:Name="RvtFolder" TextChanged="Any_Changed" />
+                            <Grid>
+                                <TextBox x:Name="RvtFolder" Padding="6,0,30,0" TextChanged="Any_Changed" />
+                                <Button Style="{StaticResource OpenFolder}" Tag="{Binding ElementName=RvtFolder}" Click="OpenFolder_Click" />
+                            </Grid>
                             <StackPanel x:Name="RvtChips" Orientation="Horizontal" Margin="0,2,0,0">
                                 <TextBlock Style="{StaticResource Note}" Text="Метки:" />
                                 <Button Style="{StaticResource Chip}" Content="{}{Блок}" Tag="{Binding ElementName=RvtFolder}" Click="Chip_Click" />
@@ -816,8 +842,11 @@
                         <TextBlock Style="{StaticResource Cap}" Text="Резервные копии" />
                         <Button Grid.Column="2" x:Name="ResaveBackupBrowse" Style="{StaticResource Browse}" Tag="{Binding ElementName=ResaveBackupBox}" Click="Browse_Click" />
                         <StackPanel Grid.Column="1">
-                            <TextBox x:Name="ResaveBackupBox" TextChanged="Any_Changed"
-                                     ToolTip="Прежние модели перед заменой: на каждый запуск — папка с датой и временем; пусто — на этом компьютере" />
+                            <Grid>
+                                <TextBox x:Name="ResaveBackupBox" Padding="6,0,30,0" TextChanged="Any_Changed"
+                                         ToolTip="Прежние модели перед заменой: на каждый запуск — папка с датой и временем; пусто — на этом компьютере" />
+                                <Button Style="{StaticResource OpenFolder}" Tag="{Binding ElementName=ResaveBackupBox}" Click="OpenFolder_Click" />
+                            </Grid>
                             <TextBlock x:Name="ResaveBackupNote" Style="{StaticResource Note}" TextWrapping="Wrap" />
                         </StackPanel>
                     </Grid>

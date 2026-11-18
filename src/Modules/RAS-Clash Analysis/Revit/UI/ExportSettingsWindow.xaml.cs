@@ -89,6 +89,13 @@ namespace RASv2.ClashAnalysis.UI
             if (path != null) TempFolder.Text = path;
         }
 
+        /// <summary>«Открыть папку»: пусто — где будут копии по умолчанию.</summary>
+        private void TempOpen_Click(object sender, RoutedEventArgs e) =>
+            FolderDialog.Open(this, TempFolder.Text.Trim().Length > 0 ? TempFolder.Text.Trim() : ExportTemp.DefaultRoot, null);
+
+        private void BackupOpen_Click(object sender, RoutedEventArgs e) =>
+            FolderDialog.Open(this, ResaveBackup.Text.Trim().Length > 0 ? ResaveBackup.Text.Trim() : ResaveOptions.DefaultBackupDir, null);
+
         private void BackupBrowse_Click(object sender, RoutedEventArgs e)
         {
             var current = ResaveBackup.Text.Trim().Length > 0 ? ResaveBackup.Text.Trim() : ResaveOptions.DefaultBackupDir;

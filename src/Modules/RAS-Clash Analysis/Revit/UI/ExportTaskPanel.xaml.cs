@@ -1182,6 +1182,16 @@ namespace RASv2.ClashAnalysis.UI
             if (path != null) Folder.Text = path;
         }
 
+        /// <summary>«Открыть папку» у поля пути — и у пути от строки выше; короткий путь — от папки задачи, пусто у копий — по умолчанию.</summary>
+        private void OpenFolder_Click(object sender, RoutedEventArgs e)
+        {
+            var box = (TextBox)((Button)sender).Tag;
+            var text = box.Text.Trim();
+            if (box == ResaveBackupBox && text.Length == 0) text = ResaveOptions.DefaultBackupDir;
+            else if (box != Folder && text.Length > 0) text = ExportNodes.InProject(Folder.Text, text);
+            FolderDialog.Open(Owner, text, note => Info.Text = note);
+        }
+
         /// <summary>
         /// Папка NWC / NWF / отчётов — полным путём (разработчик, 07.11.2026: «пишем полный путь к папкам; в полях для задания пути
         /// тоже пишется полный путь»; было — внутри папки задачи коротко). Открывается с папки в поле, нет — с папки задачи.
