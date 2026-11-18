@@ -172,6 +172,8 @@ namespace RASv2.ClashAnalysis.UI
         private readonly bool _hasView;
         private readonly bool _ready;
         private readonly string _opened;
+        /// <summary>Галочки «удалять перед сохранением RVT» (18.11.2026).</summary>
+        private readonly RvtRemoveChecks _rvtRemove;
         private bool _modelsOwn, _testsOwn, _hideOwn, _formatsOwn, _editedOwn, _showModels, _deleteEmptyOwn;
         // строки списка моделей, как сейчас показаны (для дат и серых)
         private List<ModelRow> _shownRows = new List<ModelRow>();
@@ -229,6 +231,7 @@ namespace RASv2.ClashAnalysis.UI
         {
             RASv2.Core.WindowTheme.Apply(this);
             InitializeComponent();
+            _rvtRemove = new RvtRemoveChecks(RvtRemoveBox, Any_Changed);
             _task = task;
             _parent = task.Parent;
             _common = common;
@@ -343,7 +346,7 @@ namespace RASv2.ClashAnalysis.UI
             EditedDate1.Text, EditedDate2.Text,
             MakeNwf.IsChecked, RunTests.IsChecked, MakeReports.IsChecked, DeleteEmptyReports.IsChecked, _deleteEmptyOwn, NwfName.Text, Own(_folder), Own(_nwc), Own(_nwf), Own(_report), Own(_view), _imported.Count,
             MakeNwc.IsChecked, MakeRvt.IsChecked, Own(_rvt), Resave.IsChecked, _rvtOptions == null, _resaveOptions == null, _exportEdits, RvtAuditBox.IsChecked, RvtWorksetsBox.SelectedIndex,
-            RvtOverwriteBox.IsChecked, RvtTrimBox.Text, ResaveCompactBox.IsChecked, ResaveAuditBox.IsChecked, ResaveBackupBox.Text);
+            RvtOverwriteBox.IsChecked, RvtTrimBox.Text, _rvtRemove.State, RvtDwgBox.SelectedIndex, ResaveCompactBox.IsChecked, ResaveAuditBox.IsChecked, ResaveBackupBox.Text);
 
         private static string Own(InheritField f) => f.Value ?? "\u0001";
 
@@ -1058,6 +1061,8 @@ namespace RASv2.ClashAnalysis.UI
             RvtWorksetsBox.SelectedIndex = o.KeepWorksets ? 0 : 1;
             RvtOverwriteBox.IsChecked = o.Overwrite;
             RvtTrimBox.Text = o.TrimAfter ?? "";
+            _rvtRemove.Fill(o);
+            RvtDwgBox.SelectedIndex = o.Dwg >= 0 && o.Dwg <= 2 ? o.Dwg : 0;
             RvtOptionsBox.IsEnabled = _rvtOptions != null;
             RvtOptionsBox.Opacity = _rvtOptions != null ? 1 : 0.55;
         }
@@ -1223,11 +1228,7 @@ namespace RASv2.ClashAnalysis.UI
             MakeRvt = MakeRvt.IsChecked == true,
             RvtFolder = _rvt.Value,
             Resave = Resave.IsChecked == true,
-            Rvt = _rvtOptions == null ? null : new RvtOptions
-            {
-                Audit = RvtAuditBox.IsChecked == true, KeepWorksets = RvtWorksetsBox.SelectedIndex != 1, Overwrite = RvtOverwriteBox.IsChecked == true,
-                TrimAfter = RvtTrimBox.Text.Trim(),
-            },
+            Rvt = _rvtOptions == null ? null : CollectRvt(),
             ResaveOptions = _resaveOptions == null ? null : new ResaveOptions
             {
                 Compact = ResaveCompactBox.IsChecked == true, Audit = ResaveAuditBox.IsChecked == true, BackupFolder = ResaveBackupBox.Text.Trim(),
@@ -1243,6 +1244,18 @@ namespace RASv2.ClashAnalysis.UI
             ViewName = _hasView ? _view.Value : _task.Settings.ViewName,
             ServerFolder = _serverFolder ?? _task.Settings.ServerFolder,
         };
+
+        /// <summary>Свои настройки RVT строки — как сейчас в окне.</summary>
+        private RvtOptions CollectRvt()
+        {
+            var r = new RvtOptions
+            {
+                Audit = RvtAuditBox.IsChecked == true, KeepWorksets = RvtWorksetsBox.SelectedIndex != 1, Overwrite = RvtOverwriteBox.IsChecked == true,
+                TrimAfter = RvtTrimBox.Text.Trim(), Dwg = Math.Max(0, RvtDwgBox.SelectedIndex),
+            };
+            _rvtRemove.Read(r);
+            return r;
+        }
 
         private void Export_Click(object sender, RoutedEventArgs e)
         {

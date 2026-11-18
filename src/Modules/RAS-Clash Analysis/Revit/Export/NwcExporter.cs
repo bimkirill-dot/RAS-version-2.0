@@ -105,7 +105,7 @@ namespace RASv2.ClashAnalysis.Export
                 var r = common.Rvt ?? new RvtOptions();
                 _j.Line($"RVT: проверка при открытии {Yes(r.Audit)}; рабочие наборы — {(r.KeepWorksets ? "оставить, все освободить" : "без рабочих наборов")}; " +
                         $"имя — {(string.IsNullOrWhiteSpace(r.TrimAfter) ? "как у модели" : "обрезать всё после «" + r.TrimAfter.Trim() + "»")}; уже есть — {(r.Overwrite ? "перезаписать" : "пропустить")}; " +
-                        $"связи — все удаляются; очистка от неиспользуемого — 3 раза ({PurgeKind})");
+                        $"{RvtRemove.Describe(r)} (общие; строка может задать свои); очистка от неиспользуемого — 3 раза ({PurgeKind})");
             }
             // что выгружать, решает человек (разработчик, 07.11.2026: «не нужно самому пропускать модели — для этого есть
             // „Экспортировать модели, отредактированные после“»): модели, которые не менялись, тоже выгружаются
@@ -425,8 +425,9 @@ namespace RASv2.ClashAnalysis.Export
                             Step("Закрытие (RVT — без рабочих наборов)", () => first.Close(false));
                             Step(audit ? "Открытие с проверкой, без рабочих наборов" : "Открытие без рабочих наборов", () => Open(true));
                         }
-                        // все связи — как «Диспетчер связей → Удалить» (разработчик, 08.11.2026), какие бы настройки удаления ни были у NWC
-                        Step("RVT: удаление связей", () => RemoveExternal(doc, AllExternal(job.Export), "RAS: удалить связи перед сохранением RVT"));
+                        // что удалять — настройки RVT (разработчик, 18.11.2026: «отдельными пунктами»; было — все связи, 08.11.2026),
+                        // какие бы настройки удаления ни были у NWC
+                        Step("RVT: удаление связей", () => RemoveForRvt(doc, job.Export.Rvt ?? new RvtOptions()));
                         Step("RVT: очистка от неиспользуемого", () => Purge(doc));
                         long size = 0;
                         Step("RVT: сохранение", () => size = SaveRvt(doc, job.RvtPath));
@@ -566,12 +567,46 @@ namespace RASv2.ClashAnalysis.Export
             else _j.Warn($"{doc.Title}: рабочие наборы не освобождены ({owned.Count}): " + string.Join(", ", owned.Take(10)));
         }
 
-        /// <summary>Удалить все связи (RVT для заказчика): Revit, IFC, DWG и CAD, облака точек — настройки удаления NWC не важны.</summary>
-        private static ExportSettings AllExternal(ExportSettings s)
+        /// <summary>
+        /// Перед сохранением RVT для заказчика — по настройкам RVT (RvtRemove): связи Revit, IFC, изображения и PDF, DWG (все / кроме
+        /// тех, что на листах и на видах, размещённых на листах / не удалять), DXF, DGN, SKP, SAT, прочие CAD, облака точек.
+        /// </summary>
+        private void RemoveForRvt(Document doc, RvtOptions o)
         {
-            var all = s.Clone();
-            all.RemoveRevitLinks = all.RemoveCad = all.RemovePointClouds = all.RemoveIfc = true;
-            return all;
+            var revit = Snap(new FilteredElementCollector(doc).OfClass(typeof(RevitLinkType)));
+            // формат CAD — по имени типа (у связи и у вставки — имя файла: «план.dwg»)
+            string KindOfType(ElementId typeId) => RvtRemove.CadKind(doc.GetElement(typeId)?.Name);
+            var cadTypes = new FilteredElementCollector(doc).OfClass(typeof(CADLinkType)).ToElements()
+                .Select(e => (e.Id, Name: e.Name ?? "", Kind: RvtRemove.CadKind(e.Name))).ToList();
+            var imports = new FilteredElementCollector(doc).OfClass(typeof(ImportInstance)).Cast<ImportInstance>()
+                .Select(e => (e.Id, Name: doc.GetElement(e.GetTypeId())?.Name ?? e.Name ?? "", Kind: KindOfType(e.GetTypeId()), Type: e.GetTypeId(), Owner: e.OwnerViewId))
+                .ToList();
+            // DWG «кроме тех, что на листах»: вставка на листе или на виде, размещённом на листе, — остаётся, её тип тоже
+            var onSheets = new HashSet<ElementId>(new FilteredElementCollector(doc).OfClass(typeof(ViewSheet)).ToElementIds());
+            foreach (var vp in new FilteredElementCollector(doc).OfClass(typeof(Viewport)).Cast<Viewport>()) onSheets.Add(vp.ViewId);
+            var keptDwg = imports.Where(i => i.Kind == "dwg" && RvtRemove.KeepsDwgInstance(o, i.Owner != ElementId.InvalidElementId && onSheets.Contains(i.Owner))).ToList();
+            var keptTypes = new HashSet<ElementId>(keptDwg.Select(i => i.Type));
+            if (keptDwg.Count > 0)
+                _j.Line($"   DWG на листах и на видах, размещённых на листах: {keptDwg.Count} — остаются: " +
+                        string.Join(", ", keptDwg.Select(i => i.Name).Distinct().Take(10)) + (keptDwg.Count > 10 ? ", …" : ""));
+            var groups = new List<(string Name, bool On, List<(ElementId Id, string Name)> Items)>
+            {
+                ("связи Revit", !o.KeepRevitLinks, revit.Where(e => !IsIfc(e.Name)).ToList()),
+                ("связи IFC", !o.KeepIfc, revit.Where(e => IsIfc(e.Name)).ToList()),
+            };
+            foreach (var kind in new[] { "dwg", "dxf", "dgn", "skp", "sat", "cad" })
+            {
+                var title = kind == "cad" ? "прочие CAD" : kind.ToUpperInvariant();
+                var on = RvtRemove.RemovesCad(o, kind);
+                // вставки — сначала (кроме оставленных на листах), потом типы без оставленных вставок (тип удаляет и свои вставки)
+                groups.Add((title + " — вставки", on, imports.Where(i => i.Kind == kind && !keptDwg.Any(k => k.Id == i.Id)).Select(i => (i.Id, i.Name)).ToList()));
+                groups.Add((title + " — связи и типы", on, cadTypes.Where(t => t.Kind == kind && !keptTypes.Contains(t.Id)).Select(t => (t.Id, t.Name)).ToList()));
+            }
+            groups.Add(("изображения и PDF", !o.KeepImages, Snap(new FilteredElementCollector(doc).OfClass(typeof(ImageType)))));
+            groups.Add(("облака точек", !o.KeepPointClouds, Snap(new FilteredElementCollector(doc).OfClass(typeof(PointCloudType)))));
+            DeleteGroups(doc, groups, "RAS: удалить связи перед сохранением RVT");
+            var left = new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance)).GetElementCount();
+            if (left > 0 && !o.KeepRevitLinks && !o.KeepIfc) _j.Warn($"{doc.Title}: после удаления остались экземпляры связей Revit: {left}");
         }
 
         /// <summary>Чем очищается модель: в Revit 2026 — стандартная очистка, в Revit 2023 её в API нет — неиспользуемые семейства и типы.</summary>
@@ -886,6 +921,24 @@ namespace RASv2.ClashAnalysis.Export
                 ("DWG и CAD — вставки", s.RemoveCad, Snap(new FilteredElementCollector(doc).OfClass(typeof(ImportInstance)))),
                 ("облака точек", s.RemovePointClouds, Snap(new FilteredElementCollector(doc).OfClass(typeof(PointCloudType)))),
             };
+            DeleteGroups(doc, groups, transaction);
+            var left = new List<string>();
+            if (s.RemoveRevitLinks || s.RemoveIfc)
+            {
+                var n = new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance)).GetElementCount();
+                if (n > 0) left.Add($"экземпляров связей Revit: {n}");
+            }
+            if (s.RemoveCad)
+            {
+                var n = new FilteredElementCollector(doc).OfClass(typeof(ImportInstance)).GetElementCount();
+                if (n > 0) left.Add($"вставок DWG и CAD: {n}");
+            }
+            if (left.Count > 0) _j.Warn($"{doc.Title}: после удаления остались — " + string.Join(", ", left));
+        }
+
+        /// <summary>Удалить по группам одной операцией; в журнал — по группе: сколько, удалено, уже удалены вместе с другим, не удалось.</summary>
+        private void DeleteGroups(Document doc, List<(string Name, bool On, List<(ElementId Id, string Name)> Items)> groups, string transaction)
+        {
             using (var t = new Transaction(doc, transaction))
             {
                 t.Start();
@@ -924,18 +977,6 @@ namespace RASv2.ClashAnalysis.Export
                 var status = t.Commit();
                 if (status != TransactionStatus.Committed) throw new NwcError("удаление связей не применилось: " + status);
             }
-            var left = new List<string>();
-            if (s.RemoveRevitLinks || s.RemoveIfc)
-            {
-                var n = new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance)).GetElementCount();
-                if (n > 0) left.Add($"экземпляров связей Revit: {n}");
-            }
-            if (s.RemoveCad)
-            {
-                var n = new FilteredElementCollector(doc).OfClass(typeof(ImportInstance)).GetElementCount();
-                if (n > 0) left.Add($"вставок DWG и CAD: {n}");
-            }
-            if (left.Count > 0) _j.Warn($"{doc.Title}: после удаления остались — " + string.Join(", ", left));
         }
 
         /// <summary>

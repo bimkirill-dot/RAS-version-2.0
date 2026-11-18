@@ -35,11 +35,14 @@ namespace RASv2.ClashAnalysis.UI
         private readonly ObservableCollection<Pick> _fields = new ObservableCollection<Pick>();
         private readonly ObservableCollection<Pick> _statuses = new ObservableCollection<Pick>();
         private readonly bool _ready;
+        /// <summary>Галочки «удалять перед сохранением RVT» (18.11.2026).</summary>
+        private readonly RvtRemoveChecks _rvtRemove;
 
         public ExportSettingsWindow(ExportSettings settings)
         {
             RASv2.Core.WindowTheme.Apply(this);
             InitializeComponent();
+            _rvtRemove = new RvtRemoveChecks(RvtRemoveList, null);
             _settings = settings;
             var today = DateTime.Today;
             foreach (var f in ExportSettings.DateFormats) DateFormat.Items.Add(new ComboBoxItem { Content = today.ToString(f), Tag = f });
@@ -128,7 +131,7 @@ namespace RASv2.ClashAnalysis.UI
             RoomGeometry.IsChecked, RemoveRevitLinks.IsChecked, RemoveCad.IsChecked, RemovePointClouds.IsChecked, RemoveIfc.IsChecked,
             TrimAfter.Text, BlockMasks.Text, DateFormat.SelectedIndex, ParallelCopies.Text,
             string.Join(";", _departments.Select(d => d.Department)), Picked(_fields), Picked(_statuses), GroupMode.SelectedIndex,
-            FilteredOnly.IsChecked, RvtAudit.IsChecked, RvtWorksets.SelectedIndex, RvtOverwrite.IsChecked, RvtTrimAfter.Text,
+            FilteredOnly.IsChecked, RvtAudit.IsChecked, RvtWorksets.SelectedIndex, RvtOverwrite.IsChecked, RvtTrimAfter.Text, _rvtRemove.State, RvtDwg.SelectedIndex,
             ResaveCompact.IsChecked, ResaveAudit.IsChecked, ResaveBackup.Text, TempFolder.Text, InBackground.IsChecked);
 
         private static string Picked(ObservableCollection<Pick> picks) => string.Join(";", picks.Where(p => p.On).Select(p => p.Name));
@@ -153,6 +156,8 @@ namespace RASv2.ClashAnalysis.UI
             RvtWorksets.SelectedIndex = r.KeepWorksets ? 0 : 1;
             RvtOverwrite.IsChecked = r.Overwrite;
             RvtTrimAfter.Text = r.TrimAfter ?? "";
+            _rvtRemove.Fill(r);
+            RvtDwg.SelectedIndex = r.Dwg >= 0 && r.Dwg <= 2 ? r.Dwg : 0;
             var o = s.Resave ?? new ResaveOptions();
             ResaveCompact.IsChecked = o.Compact;
             ResaveAudit.IsChecked = o.Audit;
@@ -365,8 +370,9 @@ namespace RASv2.ClashAnalysis.UI
             result.Rvt = new RvtOptions
             {
                 Audit = RvtAudit.IsChecked == true, KeepWorksets = RvtWorksets.SelectedIndex != 1, Overwrite = RvtOverwrite.IsChecked == true,
-                TrimAfter = RvtTrimAfter.Text.Trim(),
+                TrimAfter = RvtTrimAfter.Text.Trim(), Dwg = Math.Max(0, RvtDwg.SelectedIndex),
             };
+            _rvtRemove.Read(result.Rvt);
             result.Resave = new ResaveOptions
             {
                 Compact = ResaveCompact.IsChecked == true, Audit = ResaveAudit.IsChecked == true, BackupFolder = ResaveBackup.Text.Trim(),

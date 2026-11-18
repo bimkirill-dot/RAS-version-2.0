@@ -61,6 +61,21 @@ namespace RASv2.ClashAnalysis.Logic
         /// <summary>RVT с таким именем уже лежит: перезаписать — да; нет — пропустить.</summary>
         public bool Overwrite { get; set; } = true;
 
+        // что удалять перед сохранением RVT — каждое своё (разработчик, 18.11.2026; RvtRemove). «Оставить», а не «удалять»: в прежних
+        // файлах полей нет — читается false, то есть «удалять», как было (связи удалялись все)
+        public bool KeepRevitLinks { get; set; }
+        public bool KeepIfc { get; set; }
+        /// <summary>Изображения и PDF-подложки (до 18.11.2026 не удалялись).</summary>
+        public bool KeepImages { get; set; }
+        public bool KeepDxf { get; set; }
+        public bool KeepDgn { get; set; }
+        public bool KeepSkp { get; set; }
+        public bool KeepSat { get; set; }
+        public bool KeepOtherCad { get; set; }
+        public bool KeepPointClouds { get; set; }
+        /// <summary>DWG: RvtRemove.DwgAll (0) — удалять все, DwgExceptSheets (1) — кроме тех, что на листах, DwgKeep (2) — не удалять.</summary>
+        public int Dwg { get; set; }
+
         public RvtOptions Clone() => (RvtOptions)MemberwiseClone();
     }
 
