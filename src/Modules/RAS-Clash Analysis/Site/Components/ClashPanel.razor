@@ -122,7 +122,7 @@
                 </ul>
             </div>
         }
-        <textarea rows="1" placeholder="Комментарий к статусу (Ctrl+Enter — без статуса)"
+        <textarea rows="1" placeholder="Комментарий (Ctrl+Enter — добавить, не меняя статус)"
                   @bind="_comment" @bind:event="oninput" @onkeydown="CommentKey"></textarea>
         @if (!string.IsNullOrWhiteSpace(_comment))
         {
