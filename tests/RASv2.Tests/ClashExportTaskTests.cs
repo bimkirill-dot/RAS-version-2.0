@@ -680,6 +680,31 @@ namespace RASv2.Tests
                     if (File.Exists(tmp)) File.Delete(tmp);
                 }
             });
+            yield return Case("ширина столбцов таблицы моделей мышью: место — у резиновых, не уже 40; файл туда и обратно (18.11.2026)", () =>
+            {
+                var c = new ModelColumns();
+                Check(c[ModelColumns.Name] == 1 && c[ModelColumns.Block] == 46 && c[ModelColumns.Date] == 112, "по умолчанию");
+                var px = new Dictionary<string, double> { ["Name"] = 300, ["Nwc"] = 200, ["Block"] = 46, ["Sub"] = 84, ["Date"] = 112 };
+                c.Drag(ModelColumns.Block, 30, px);
+                Check(c[ModelColumns.Block] == 76, "«Блок» шире на 30");
+                c.Drag(ModelColumns.Date, -500, px);
+                Check(c[ModelColumns.Date] == ModelColumns.Min, "уже 40 — нельзя");
+                c.Drag(ModelColumns.Sub, 10000, px);
+                Check(c[ModelColumns.Sub] == 84 + 500 - 80, "резиновым остаётся по 40: " + c[ModelColumns.Sub]);
+                var d = new ModelColumns();
+                d.Drag(ModelColumns.Name, 100, px);
+                Check(Math.Abs(d[ModelColumns.Nwc] - 100.0 / 400) < 1e-9, "«Модель» 400, «Имя NWC» 100: " + d[ModelColumns.Nwc]);
+                Check(Math.Abs(d[ModelColumns.Path] - 2.0 / 3) < 1e-9, "скрытый «Путь» — как был");
+                d.Drag(ModelColumns.Nwc, 1000, px);
+                Check(Math.Abs(d[ModelColumns.Nwc] - 460.0 / 40) < 1e-9, "«Модели» остаётся 40: " + d[ModelColumns.Nwc]);
+                var back = ModelColumns.Parse(d.Format());
+                Check(back.Format() == d.Format() && back[ModelColumns.Name] == 1, "туда и обратно: " + d.Format());
+                var bad = ModelColumns.Parse("Block=abc;Date=-5;Sub=10;Name=7;Чужое=3;Nwc");
+                Check(bad[ModelColumns.Block] == 46 && bad[ModelColumns.Date] == 112 && bad[ModelColumns.Sub] == ModelColumns.Min
+                      && bad[ModelColumns.Name] == 1, "непонятное — по умолчанию");
+                bad.Reset(ModelColumns.Sub);
+                Check(bad[ModelColumns.Sub] == 84, "двойной щелчок — как было");
+            });
             yield return Case("«Открыть папку» у поля пути: до первой метки; нет папки — ближайшая выше (18.11.2026)", () =>
             {
                 var have = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"\\srv\Проекты", @"\\srv\Проекты\NWC", @"C:\" };

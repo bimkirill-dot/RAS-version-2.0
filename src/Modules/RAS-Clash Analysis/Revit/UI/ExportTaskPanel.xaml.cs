@@ -204,7 +204,16 @@ namespace RASv2.ClashAnalysis.UI
         public Visibility ModelsEditVisibility => _modelsOwn ? Visibility.Visible : Visibility.Collapsed;
         /// <summary>Столбец «Подзадача» — только у задачи с подзадачами.</summary>
         public Visibility SubVisibility => _modelsOwn ? Visibility.Collapsed : Visibility.Visible;
-        public GridLength SubColumn => _modelsOwn ? new GridLength(0) : new GridLength(84);
+        public GridLength SubColumn => _modelsOwn ? new GridLength(0) : new GridLength(_cols[ModelColumns.Sub]);
+        public GridLength BlockColumn => new GridLength(_cols[ModelColumns.Block]);
+        public GridLength DateColumn => new GridLength(_cols[ModelColumns.Date]);
+
+        /// <summary>Ширины столбцов таблицы моделей — свои у компьютера (18.11.2026).</summary>
+        private ModelColumns _cols = ModelColumns.Load();
+        // начало перетаскивания границы: ширины, ширины на экране, где была мышь
+        private ModelColumns _dragFrom;
+        private Dictionary<string, double> _dragPx;
+        private double _dragX;
         public string ModelOnTip => _modelsOwn
             ? "Снята — модель не делается: ни NWC, ни RVT, ни пересохранение. Выделено несколько — у всех выделенных"
             : "Ставится во всех подзадачах, где модель есть (по «Сохранить»). Выделено несколько — у всех выделенных";
@@ -1365,8 +1374,73 @@ namespace RASv2.ClashAnalysis.UI
         public Visibility NwcTableVisibility => Visibility.Visible;
         // у задачи с подзадачами вместо «Пути» — «Подзадача» (18.11.2026): путь — в подсказке строки
         public Visibility WideTableVisibility => _modelsOwn ? Visibility.Visible : Visibility.Collapsed;
-        public GridLength NwcColumn => new GridLength(2, GridUnitType.Star);
-        public GridLength PathColumn => _modelsOwn ? new GridLength(2, GridUnitType.Star) : new GridLength(0);
+        public GridLength NwcColumn => new GridLength(_cols[ModelColumns.Nwc], GridUnitType.Star);
+        public GridLength PathColumn => _modelsOwn ? new GridLength(_cols[ModelColumns.Path], GridUnitType.Star) : new GridLength(0);
+
+        // ── ширина столбцов таблицы моделей мышью (разработчик, 18.11.2026) ──
+
+        /// <summary>Ширины видимых столбцов на экране — по шапке.</summary>
+        private Dictionary<string, double> ColumnsPx()
+        {
+            var c = ModelsHeadGrid.ColumnDefinitions;
+            var px = new Dictionary<string, double>
+            {
+                [ModelColumns.Name] = c[1].ActualWidth, [ModelColumns.Nwc] = c[2].ActualWidth, [ModelColumns.Block] = c[3].ActualWidth,
+                [ModelColumns.Date] = c[6].ActualWidth,
+            };
+            if (_modelsOwn) px[ModelColumns.Path] = c[5].ActualWidth;
+            else px[ModelColumns.Sub] = c[4].ActualWidth;
+            return px;
+        }
+
+        private void ShowColumns()
+        {
+            foreach (var p in new[] { nameof(NwcColumn), nameof(PathColumn), nameof(BlockColumn), nameof(SubColumn), nameof(DateColumn) })
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(p));
+        }
+
+        private void ColumnGrip_DragStarted(object sender, System.Windows.Controls.Primitives.DragStartedEventArgs e)
+        {
+            _dragFrom = _cols.Clone();
+            _dragPx = ColumnsPx();
+            _dragX = Mouse.GetPosition(ModelsHeadGrid).X;
+        }
+
+        /// <summary>От начала перетаскивания, а не по шагам: шаги отстают от раскладки — граница уезжала бы от мыши.</summary>
+        private void ColumnGrip_DragDelta(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
+        {
+            if (_dragFrom == null) return;
+            var cols = _dragFrom.Clone();
+            cols.Drag((string)((FrameworkElement)sender).Tag, Mouse.GetPosition(ModelsHeadGrid).X - _dragX, _dragPx);
+            _cols = cols;
+            ShowColumns();
+        }
+
+        private void ColumnGrip_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+        {
+            if (_dragFrom == null) return;
+            _dragFrom = null;
+            _cols.Save();
+        }
+
+        private void ColumnGrip_DoubleClick(object sender, MouseButtonEventArgs e)
+        {
+            _cols.Reset((string)((FrameworkElement)sender).Tag);
+            _cols.Save();
+            ShowColumns();
+            e.Handled = true;
+        }
+
+        /// <summary>Есть полоса прокрутки — строки уже шапки на её ширину: шапке справа тот же отступ, столбцы — над своими.</summary>
+        private void ModelsList_ScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            var sv = e.OriginalSource as ScrollViewer;
+            if (sv == null) return;
+            var bar = sv.Template?.FindName("PART_VerticalScrollBar", sv) as FrameworkElement;
+            var w = sv.ComputedVerticalScrollBarVisibility == Visibility.Visible && bar != null ? bar.ActualWidth : 0;
+            var m = ModelsHeadGrid.Margin;
+            if (Math.Abs(m.Right - (3 + w)) > 0.5) ModelsHeadGrid.Margin = new Thickness(m.Left, m.Top, 3 + w, m.Bottom);
+        }
 
         private void Panel_SizeChanged(object sender, SizeChangedEventArgs e)
         {

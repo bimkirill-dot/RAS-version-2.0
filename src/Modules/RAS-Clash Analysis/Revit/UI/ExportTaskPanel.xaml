@@ -14,11 +14,13 @@
         <Style x:Key="SortHead" TargetType="Button">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="Margin" Value="0,0,6,0" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border Background="Transparent">
-                            <ContentPresenter TextElement.Foreground="{DynamicResource Muted}" TextElement.FontSize="12" />
+                            <!-- столбец уже названия — многоточие, а не налезание на соседний -->
+                            <TextBlock Text="{TemplateBinding Content}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Muted}" FontSize="12" />
                         </Border>
                     </ControlTemplate>
                 </Setter.Value>
@@ -136,6 +138,38 @@
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Margin" Value="0,0,8,4" />
         </Style>
+        <!-- граница столбца в шапке таблицы моделей: тонкая черта, при наведении — акцентом; тянуть — ширина (18.11.2026) -->
+        <Style x:Key="ColumnGrip" TargetType="Thumb">
+            <Setter Property="Width" Value="9" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <!-- черта — в зазоре перед следующим столбцом, а не вплотную к его заголовку -->
+            <Setter Property="Margin" Value="0,-2,-1,-2" />
+            <Setter Property="Cursor" Value="SizeWE" />
+            <Setter Property="ToolTip" Value="Потяните — ширина столбца; двойной щелчок — как было" />
+            <EventSetter Event="DragStarted" Handler="ColumnGrip_DragStarted" />
+            <EventSetter Event="DragDelta" Handler="ColumnGrip_DragDelta" />
+            <EventSetter Event="DragCompleted" Handler="ColumnGrip_DragCompleted" />
+            <EventSetter Event="MouseDoubleClick" Handler="ColumnGrip_DoubleClick" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border Background="Transparent">
+                            <Rectangle x:Name="Bar" Width="1" Margin="0,3" HorizontalAlignment="Center" Fill="{DynamicResource Line}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bar" Property="Fill" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Bar" Property="Width" Value="2" />
+                            </Trigger>
+                            <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="Bar" Property="Fill" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Bar" Property="Width" Value="2" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
     <DockPanel>
@@ -250,15 +284,16 @@
                                           Checked="ModelsFilter_Changed" Unchecked="ModelsFilter_Changed" />
                             </DockPanel>
                         </StackPanel>
-                        <Grid DockPanel.Dock="Top" Margin="9,2,3,4">
+                        <!-- справа — ещё и ширина полосы прокрутки списка, когда она есть (ModelsList_ScrollChanged): столбцы шапки над своими -->
+                        <Grid x:Name="ModelsHeadGrid" DockPanel.Dock="Top" Margin="9,2,3,4">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="36" />
-                                <ColumnDefinition Width="3*" />
+                                <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="{Binding NwcColumn}" />
-                                <ColumnDefinition Width="46" />
+                                <ColumnDefinition Width="{Binding BlockColumn}" />
                                 <ColumnDefinition Width="{Binding SubColumn}" />
                                 <ColumnDefinition Width="{Binding PathColumn}" />
-                                <ColumnDefinition Width="112" />
+                                <ColumnDefinition Width="{Binding DateColumn}" />
                                 <ColumnDefinition Width="30" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Style="{StaticResource Note}" Text="Вкл." ToolTip="Снята — модель не делается: ни NWC, ни RVT, ни пересохранение" />
@@ -275,12 +310,20 @@
                             <Button Grid.Column="7" x:Name="AddModels" Style="{StaticResource IconButton}" Content="&#xE710;" Width="26" Height="24"
                                     FontSize="12" Margin="0,-4,0,-4" HorizontalAlignment="Center" Click="AddModels_Click"
                                     ToolTip="Добавить модели Revit или готовые NWC…" />
+                            <!-- границы столбцов — тянуть мышью, двойной щелчок — как было (разработчик, 18.11.2026; ModelColumns) -->
+                            <Thumb Grid.Column="1" Style="{StaticResource ColumnGrip}" Tag="Name" />
+                            <Thumb Grid.Column="2" Style="{StaticResource ColumnGrip}" Tag="Nwc" />
+                            <Thumb Grid.Column="3" Style="{StaticResource ColumnGrip}" Tag="Block" />
+                            <Thumb Grid.Column="4" Style="{StaticResource ColumnGrip}" Tag="Sub" Visibility="{Binding SubVisibility}" />
+                            <Thumb Grid.Column="5" Style="{StaticResource ColumnGrip}" Tag="Path" Visibility="{Binding WideTableVisibility}" />
+                            <Thumb Grid.Column="6" Style="{StaticResource ColumnGrip}" Tag="Date" />
                         </Grid>
                         <TextBlock x:Name="ModelsEmpty" DockPanel.Dock="Bottom" Style="{StaticResource Note}" Margin="9,4,0,6"
                                    Text="Моделей нет — «+» справа вверху" />
                         <ListBox x:Name="ModelsList" MaxHeight="420" SelectionMode="Extended" Background="Transparent" BorderThickness="0"
                                  Padding="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                 SelectionChanged="ModelsList_SelectionChanged" KeyDown="ModelsList_KeyDown" MouseDoubleClick="ModelsList_DoubleClick">
+                                 SelectionChanged="ModelsList_SelectionChanged" KeyDown="ModelsList_KeyDown" MouseDoubleClick="ModelsList_DoubleClick"
+                                 ScrollViewer.ScrollChanged="ModelsList_ScrollChanged">
                             <!-- выделенная — как выбранная строка дерева: фон наведения и рамка акцентом; толщина рамки не меняется -->
                             <ListBox.ItemContainerStyle>
                                 <Style TargetType="ListBoxItem">
@@ -324,12 +367,12 @@
                                         </Grid.ContextMenu>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="36" />
-                                            <ColumnDefinition Width="3*" />
+                                            <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="{Binding DataContext.NwcColumn, RelativeSource={RelativeSource AncestorType=UserControl}}" />
-                                            <ColumnDefinition Width="46" />
+                                            <ColumnDefinition Width="{Binding DataContext.BlockColumn, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                                             <ColumnDefinition Width="{Binding DataContext.SubColumn, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                                             <ColumnDefinition Width="{Binding DataContext.PathColumn, RelativeSource={RelativeSource AncestorType=UserControl}}" />
-                                            <ColumnDefinition Width="112" />
+                                            <ColumnDefinition Width="{Binding DataContext.DateColumn, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                                             <ColumnDefinition Width="30" />
                                         </Grid.ColumnDefinitions>
                                         <!-- у задачи с подзадачами — тоже: ставится во всех подзадачах, где модель есть (18.11.2026) -->
@@ -340,7 +383,8 @@
                                         <TextBlock Grid.Column="2" Text="{Binding NwcName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                                    Visibility="{Binding DataContext.NwcTableVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                    Margin="0,0,10,0" Foreground="{DynamicResource Muted}" Opacity="{Binding RowOpacity}" />
-                                        <TextBlock Grid.Column="3" Text="{Binding Block}" VerticalAlignment="Center" Opacity="{Binding RowOpacity}" />
+                                        <TextBlock Grid.Column="3" Text="{Binding Block}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0"
+                                                   Opacity="{Binding RowOpacity}" />
                                         <TextBlock Grid.Column="4" Text="{Binding Subtasks}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                                    Visibility="{Binding DataContext.SubVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                    Margin="0,0,10,0" Opacity="{Binding RowOpacity}" />
@@ -348,7 +392,8 @@
                                         <TextBlock Grid.Column="5" Text="{Binding PathText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                                    Visibility="{Binding DataContext.WideTableVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                    Margin="0,0,10,0" Foreground="{DynamicResource Muted}" Opacity="{Binding RowOpacity}" />
-                                        <TextBlock Grid.Column="6" Text="{Binding ModifiedText}" VerticalAlignment="Center" Opacity="{Binding RowOpacity}" />
+                                        <TextBlock Grid.Column="6" Text="{Binding ModifiedText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0"
+                                                   Opacity="{Binding RowOpacity}" />
                                         <Button Grid.Column="7" Content="&#xE74D;" ToolTip="Убрать модель" Click="DeleteModel_Click" Width="26" Height="22"
                                                 Visibility="{Binding DataContext.ModelsEditVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}">
                                             <Button.Style>
