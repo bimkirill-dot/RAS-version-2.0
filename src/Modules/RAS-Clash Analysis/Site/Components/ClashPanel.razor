@@ -49,11 +49,43 @@
             @foreach (var (s, title, key) in Buttons)
             {
                 var current = s == _card.State;
-                <button class="btn state @Fmt.StateClass(s) @(current ? "current" : "")" disabled="@current" data-key="@key"
+                var nothing = current && Checked.All(r => r.State == s);
+                <button class="btn state @Fmt.StateClass(s) @(current ? "current" : "")" disabled="@nothing" data-key="@key"
                         title="@(current ? "Текущий статус" : (s == ClashState.Fixed ? "Если следующий прогон её найдёт — снова «Активная»" : "Сделать «" + title + "»") + " · клавиша " + key)"
                         @onclick="() => SetState(s)">@(current ? "✓ " : "")@title <kbd>@key</kbd></button>
             }
         </div>
+        @* связанные коллизии — те же два элемента, другое место касания (DECISIONS.md, «Связанные коллизии», разработчик
+           18.11.2026: «при исправлении этой уйдут и эти»): статус, нажатый выше, — и отмеченным (по умолчанию все) *@
+        @if (_card.Related.Count > 0)
+        {
+            <div class="cc-related">
+                <div class="cc-related-head">
+                    Связанные коллизии — ещё @_card.Related.Count
+                    <span class="help" title="Navisworks нашёл несколько мест, где пересекаются эти же два элемента. Обычно их исправляют одной правкой: статус, нажатый выше, ставится и отмеченным здесь.">?</span>
+                </div>
+                <ul>
+                    @foreach (var rel in _card.Related)
+                    {
+                        var rid = rel.Id;
+                        <li>
+                            <input type="checkbox" checked="@(!_unchecked.Contains(rid))" title="Ставить статус и ей" @onchange="e => ToggleRelated(rid, e)" />
+                            @if (Open.HasDelegate)
+                            {
+                                <button class="rel-name" title="Открыть эту коллизию" @onclick="() => Open.InvokeAsync(rid)">@(rel.Name ?? "Коллизия")</button>
+                            }
+                            else
+                            {
+                                <a class="rel-name" href="clash/@rid" title="Открыть эту коллизию">@(rel.Name ?? "Коллизия")</a>
+                            }
+                            <span class="rel-axes" title="@rel.GridLocation">@rel.GridLocation</span>
+                            <span class="badge @Fmt.StateClass(rel.State)">@Fmt.State(rel.State)</span>
+                        </li>
+                    }
+                </ul>
+                <div class="rel-note">Статус — и отмеченным</div>
+            </div>
+        }
         <textarea rows="1" placeholder="Комментарий к статусу (Ctrl+Enter — без статуса)"
                   @bind="_comment" @bind:event="oninput" @onkeydown="CommentKey"></textarea>
         @if (!string.IsNullOrWhiteSpace(_comment))
@@ -179,6 +211,20 @@
     [Parameter] public bool Compact { get; set; }
     /// <summary>Статус изменён (новый статус) или добавлен комментарий (null).</summary>
     [Parameter] public EventCallback<ClashState?> Changed { get; set; }
+    /// <summary>Открыть связанную коллизию в этой же карточке; не задано — ссылкой на её страницу.</summary>
+    [Parameter] public EventCallback<long> Open { get; set; }
+
+    /// <summary>Связанные, с которых сняли отметку «ставить статус и ей».</summary>
+    private readonly HashSet<long> _unchecked = new HashSet<long>();
+
+    /// <summary>Отмеченные связанные — им тоже ставится статус.</summary>
+    private IEnumerable<RelatedView> Checked => _card.Related.Where(r => !_unchecked.Contains(r.Id));
+
+    private void ToggleRelated(long id, ChangeEventArgs e)
+    {
+        if (e.Value is bool on && on) _unchecked.Remove(id);
+        else _unchecked.Add(id);
+    }
 
     private static readonly (ClashState State, string Title, string Key)[] Buttons =
     {
@@ -200,7 +246,7 @@
                 new("Блок", _card.Block == "" ? "—" : _card.Block),
                 new("Дата", Fmt.Day(_card.LastSeen), "Впервые — " + Fmt.Day(_card.FirstSeen)),
                 new("Повторы", Fmt.Plural(Repeats, "раз", "раза", "раз") + ((l?.Points ?? 1) > 1 ? " · " + Fmt.Plural(l.Points, "точка", "точки", "точек") : ""),
-                    (l?.Points ?? 1) > 1 ? "Navisworks нашёл несколько точек касания этих же элементов — это одна коллизия" : null),
+                    (l?.Points ?? 1) > 1 ? "До 18.11.2026 места касания этих же элементов склеивались в одну коллизию — отчёт этого появления уже не разделить" : null),
             };
             // категория и подкатегория проверки — метками своего цвета (в списке при открытой карточке их столбцы спрятаны)
             if (_category.Name != null)
@@ -247,6 +293,7 @@
         _loadedId = ClashId;
         _comment = null;
         _copied = -1;
+        _unchecked.Clear();
         _card = Store.Card(ClashId);
         _category = _card != null && Store.CategoryMap().TryGetValue(Logic.TestCategories.Key(_card.TestName), out var c)
             ? (c.Category, c.Subcategory, c.Color, c.SubColor) : default;
@@ -267,7 +314,8 @@
 
     private async Task SetState(ClashState state)
     {
-        Store.SetState(new[] { ClashId }, state, _comment, null);
+        // и отмеченным связанным — с тем же комментарием: исправляют их одной правкой
+        Store.SetState(new[] { ClashId }.Concat(Checked.Select(r => r.Id)).ToList(), state, _comment, null);
         _comment = null;
         _card = Store.Card(ClashId);
         await Changed.InvokeAsync(state);

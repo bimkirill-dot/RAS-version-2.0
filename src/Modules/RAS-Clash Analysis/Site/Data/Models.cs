@@ -343,6 +343,20 @@ public sealed class ClashCard
     public List<OccurrenceView> Occurrences { get; } = new List<OccurrenceView>();
     public List<EventView> Events { get; } = new List<EventView>();
     public OccurrenceView Last => Occurrences.FirstOrDefault();
+    /// <summary>Связанные коллизии — те же два элемента в той же проверке, другое место касания; по номеру Navisworks.</summary>
+    public List<RelatedView> Related { get; } = new List<RelatedView>();
+}
+
+/// <summary>
+/// Связанная коллизия (DECISIONS.md, «Связанные коллизии»): Navisworks нашёл несколько мест, где пересекаются те же два
+/// элемента, — обычно их исправляют одной правкой.
+/// </summary>
+public sealed class RelatedView
+{
+    public long Id { get; set; }
+    public string Name { get; set; }
+    public string GridLocation { get; set; }
+    public ClashState State { get; set; }
 }
 
 /// <summary>Вид события в истории коллизии (Events.Kind).</summary>

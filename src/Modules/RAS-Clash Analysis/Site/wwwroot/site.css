@@ -793,6 +793,18 @@ table.facts2 td { width: 25%; word-break: break-word; }
 .copy-id:hover { background: var(--row-hover); }
 .copy-icon { color: var(--muted); }
 .state-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+/* связанные коллизии — те же два элемента, другое место касания (DECISIONS.md, «Связанные коллизии») */
+.cc-related { margin-top: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; }
+.cc-related-head { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.cc-related .help { display: inline-grid; place-items: center; width: 16px; height: 16px; border: 1px solid var(--muted); border-radius: 50%;
+                    color: var(--muted); font-size: 11px; font-weight: normal; cursor: help; }
+.cc-related ul { list-style: none; margin: 4px 0 2px; padding: 0; max-height: 140px; overflow: auto; }
+.cc-related li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.cc-related li input { margin: 0; }
+.cc-related .rel-name { font: inherit; padding: 0; border: none; background: none; color: var(--accent); cursor: pointer; white-space: nowrap; }
+.cc-related .rel-name:hover { text-decoration: underline; }
+.cc-related .rel-axes { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cc-related .rel-note { color: var(--muted); font-size: 12px; }
 details.cc-more summary { margin: 4px 0; }
 details summary { cursor: pointer; color: var(--accent); }
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 8px 0; font-size: 13px; }

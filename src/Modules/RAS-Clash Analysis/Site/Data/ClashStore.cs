@@ -466,6 +466,32 @@ public sealed class ClashStore
             using (var r = Query(c, "SELECT ModelFile, Level, LevelKey, Category, Family, Type, Name, ElementId FROM Elements WHERE OccurrenceId = $o ORDER BY Idx",
                        ("$o", card.Last.Id)))
                 while (r.Read()) card.Last.Elements.Add(ReadElement(r, 0));
+        // связанные — та же пара элементов в той же проверке (ключ пары, «~2», «~3»…: ClashRules.RelatedKey)
+        string key = null;
+        long testId = 0;
+        using (var r = Query(c, "SELECT IdentityKey, TestId FROM Clashes WHERE Id = $id", ("$id", id)))
+            if (r.Read())
+            {
+                key = r.GetString(0);
+                testId = r.GetInt64(1);
+            }
+        if (key != null)
+        {
+            var pair = ClashRules.PairOf(key);
+            using var r = Query(c, """
+                SELECT cl.Id, cl.IdentityKey, o.Name, o.GridLocation, cl.State
+                FROM Clashes cl LEFT JOIN Occurrences o ON o.Id = cl.LastOccurrenceId
+                WHERE cl.TestId = $t AND cl.Id <> $id AND (cl.IdentityKey = $k OR substr(cl.IdentityKey, 1, $n) = $k2)
+                """, ("$t", testId), ("$id", id), ("$k", pair), ("$n", pair.Length + 1), ("$k2", pair + "~"));
+            while (r.Read())
+                if (ClashRules.PairOf(r.GetString(1)) == pair)
+                    card.Related.Add(new RelatedView { Id = r.GetInt64(0), Name = Str(r, 2), GridLocation = Str(r, 3), State = (ClashState)r.GetInt32(4) });
+            card.Related.Sort((a, b) =>
+            {
+                var byNumber = NameNumber(a.Name).CompareTo(NameNumber(b.Name));
+                return byNumber != 0 ? byNumber : string.CompareOrdinal(a.Name, b.Name);
+            });
+        }
         using (var r = Query(c, "SELECT Time, Kind, Text, OldState, NewState, Author FROM Events WHERE ClashId = $id ORDER BY Time DESC, Id DESC", ("$id", id)))
             while (r.Read())
                 card.Events.Add(new EventView

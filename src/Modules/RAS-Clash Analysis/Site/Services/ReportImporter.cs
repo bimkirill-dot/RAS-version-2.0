@@ -106,6 +106,7 @@ public sealed class ReportImporter
     {
         var results = new List<ImportResult>();
         _backupDone = false;
+        SplitRelated();
         var projects = new List<(long Id, string Name, string Folder, bool Manual)>();
         using (var c = _db.Open())
         using (var cmd = ClashStore.Command(c, "SELECT Id, Name, Folder, ManualBlocks FROM Projects"))
@@ -613,7 +614,7 @@ public sealed class ReportImporter
                                 ?? (step.Present ? ClashRules.StateOf(step.Result.Status) : ClashState.Fixed);
                     Exec(c, tx, "UPDATE Clashes SET State = $s, InLastReport = $in, FirstSeen = $d, LastSeen = $d WHERE Id = $id",
                         ("$s", (int)state), ("$in", step.Present ? 1 : 0), ("$d", reportDate), ("$id", step.Known.Id));
-                    AddOccurrence(c, tx, step.Known.Id, reportId, report, step.Result, step.Points, makeLast: true, reportDate);
+                    AddOccurrence(c, tx, step.Known.Id, reportId, report, step.Result, makeLast: true, reportDate);
                     Exec(c, tx, "UPDATE Events SET ReportId = $r WHERE ClashId = $id AND Kind = 'found' AND ReportId = $old",
                         ("$r", reportId), ("$id", step.Known.Id), ("$old", replaces));
                     if (firstForTest) result.NewTestClashes++;
@@ -630,7 +631,7 @@ public sealed class ReportImporter
                         ClashStore.AddEvent(c, tx, cid, now, EventKinds.Gone,
                             "Исправлена: нет в более позднем отчёте от " + Database.Time(lastDate).ToString("dd.MM.yyyy"),
                             (int)ClashState.Active, (int)ClashState.Fixed, null, lastReportId);
-                    AddOccurrence(c, tx, cid, reportId, report, step.Result, step.Points, makeLast: step.Known == null, reportDate);
+                    AddOccurrence(c, tx, cid, reportId, report, step.Result, makeLast: step.Known == null, reportDate);
                     continue;
                 }
                 switch (step.Action)
@@ -639,14 +640,14 @@ public sealed class ReportImporter
                     {
                         var cid = NewClash(c, tx, projectId, testId, step.IdentityKey, step.NewState, step.Present, reportDate, reportId,
                             "Найдена в отчёте от " + dateText);
-                        AddOccurrence(c, tx, cid, reportId, report, step.Result, step.Points, makeLast: true, reportDate);
+                        AddOccurrence(c, tx, cid, reportId, report, step.Result, makeLast: true, reportDate);
                         if (firstForTest) result.NewTestClashes++;
                         else result.New++;
                         break;
                     }
                     case MergeAction.Again:
                     case MergeAction.Reappeared:
-                        AddOccurrence(c, tx, step.Known.Id, reportId, report, step.Result, step.Points, makeLast: true, reportDate);
+                        AddOccurrence(c, tx, step.Known.Id, reportId, report, step.Result, makeLast: true, reportDate);
                         Exec(c, tx, "UPDATE Clashes SET State = $s, InLastReport = 1 WHERE Id = $id", ("$s", (int)step.NewState), ("$id", step.Known.Id));
                         if (step.Returned)
                             Exec(c, tx, "UPDATE Clashes SET ReturnCount = ReturnCount + 1 WHERE Id = $id", ("$id", step.Known.Id));
@@ -658,7 +659,7 @@ public sealed class ReportImporter
                         break;
                     case MergeAction.Gone:
                         if (step.Result != null)
-                            AddOccurrence(c, tx, step.Known.Id, reportId, report, step.Result, step.Points, makeLast: true, reportDate);
+                            AddOccurrence(c, tx, step.Known.Id, reportId, report, step.Result, makeLast: true, reportDate);
                         Exec(c, tx, "UPDATE Clashes SET State = $s, InLastReport = 0 WHERE Id = $id", ("$s", (int)step.NewState), ("$id", step.Known.Id));
                         if (step.StateChanged)
                         {
@@ -706,6 +707,105 @@ public sealed class ReportImporter
                 path, replaces, removed.Item1, removed.Item2);
         }
         return result;
+    }
+
+    /// <summary>
+    /// Один раз после шага 17 базы (DECISIONS.md, «Связанные коллизии»): коллизии, склеенные до 18.11.2026 из нескольких
+    /// результатов Navisworks одной пары элементов, — по отдельности. Отчёт последнего появления читается заново из файла:
+    /// остальные результаты пары — новыми коллизиями («связанными»), с тем же статусом и тем же «впервые» (событие
+    /// «найдена» — в тот же прогон, иначе они стали бы «новыми» последнего прогона). Прежние появления остаются как были.
+    /// Файла нет или он другой — коллизия остаётся склеенной (в карточке — «N точек»).
+    /// </summary>
+    private void SplitRelated()
+    {
+        using var c = _db.Open();
+        using (var flag = ClashStore.Command(c, "SELECT Value FROM Meta WHERE Key = 'SplitRelated'"))
+            if (flag.ExecuteScalar() == null) return;
+        var merged = new List<(long Clash, long Project, long Test, string TestName, string Key, int State, int InLast, string First,
+            long Occ, string OccName, long Report, string File, string ReportDate)>();
+        using (var cmd = ClashStore.Command(c, """
+            SELECT cl.Id, cl.ProjectId, cl.TestId, t.Name, cl.IdentityKey, cl.State, cl.InLastReport, cl.FirstSeen, o.Id, o.Name, o.ReportId, rp.FilePath, rp.ReportDate
+            FROM Clashes cl JOIN Tests t ON t.Id = cl.TestId JOIN Occurrences o ON o.Id = cl.LastOccurrenceId JOIN Reports rp ON rp.Id = o.ReportId
+            WHERE o.Points > 1 ORDER BY o.ReportId, cl.Id
+            """))
+        using (var r = cmd.ExecuteReader())
+            while (r.Read())
+                merged.Add((r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetString(3), r.GetString(4), r.GetInt32(5), r.GetInt32(6), r.GetString(7),
+                    r.GetInt64(8), r.IsDBNull(9) ? null : r.GetString(9), r.GetInt64(10), r.GetString(11), r.GetString(12)));
+        var now = Database.Time(DateTime.Now);
+        var split = new Dictionary<long, int>();
+        var left = 0;
+        using var tx = c.BeginTransaction();
+        foreach (var g in merged.GroupBy(m => m.Report))
+        {
+            ClashReport report;
+            try
+            {
+                report = ClashReportReader.Read(g.First().File);
+            }
+            catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
+            {
+                _log.LogWarning("Связанные коллизии: отчёт {File} не прочитан — {Reason}; его коллизии остаются склеенными", g.First().File, ex.Message);
+                left += g.Count();
+                continue;
+            }
+            foreach (var m in g)
+            {
+                var test = report.Tests.FirstOrDefault(t => (t.Name ?? "") == m.TestName);
+                var keys = test == null ? new List<string>() : ClashRules.IdentityKeys(test.Name, test.Results);
+                var pair = Enumerable.Range(0, keys.Count).Where(i => keys[i] == m.Key).Select(i => test.Results[i]).ToList();
+                if (pair.Count < 2)
+                {
+                    left++;
+                    continue;
+                }
+                var mine = pair.FirstOrDefault(x => x.Name == m.OccName) ?? pair[0];
+                Exec(c, tx, "UPDATE Occurrences SET Points = 1, Guid = $g WHERE Id = $o", ("$g", mine.Guid), ("$o", m.Occ));
+                var used = new HashSet<string>(StringComparer.Ordinal);
+                using (var cmd = ClashStore.Command(c, "SELECT IdentityKey FROM Clashes WHERE TestId = $t", ("$t", m.Test)))
+                {
+                    cmd.Transaction = tx;
+                    using var r = cmd.ExecuteReader();
+                    while (r.Read()) used.Add(r.GetString(0));
+                }
+                string foundTime = null;
+                long? foundReport = null;
+                using (var cmd = ClashStore.Command(c, "SELECT Time, ReportId FROM Events WHERE ClashId = $c AND Kind = 'found' ORDER BY Id LIMIT 1", ("$c", m.Clash)))
+                {
+                    cmd.Transaction = tx;
+                    using var r = cmd.ExecuteReader();
+                    if (r.Read())
+                    {
+                        foundTime = r.GetString(0);
+                        foundReport = r.IsDBNull(1) ? null : r.GetInt64(1);
+                    }
+                }
+                foreach (var other in pair.Where(x => !ReferenceEquals(x, mine)))
+                {
+                    var n = 2;
+                    while (!used.Add(ClashRules.RelatedKey(m.Key, n))) n++;
+                    var resolved = other.Status == NavisworksStatus.Resolved;
+                    var state = resolved ? ClashState.Fixed : (ClashState)m.State;
+                    var id = Insert(c, tx, """
+                        INSERT INTO Clashes(ProjectId, TestId, IdentityKey, State, InLastReport, FirstSeen, LastSeen)
+                        VALUES($p, $t, $k, $s, $in, $f, $f)
+                        """, ("$p", m.Project), ("$t", m.Test), ("$k", ClashRules.RelatedKey(m.Key, n)), ("$s", (int)state),
+                        ("$in", m.InLast != 0 && !resolved ? 1 : 0), ("$f", m.First));
+                    ClashStore.AddEvent(c, tx, id, foundTime ?? now, EventKinds.Found,
+                        $"Связанная с «{m.OccName}»: до 18.11.2026 была с ней одной коллизией (те же элементы, другое место касания)",
+                        null, (int)state, null, foundReport);
+                    AddOccurrence(c, tx, id, m.Report, report, other, makeLast: true, m.ReportDate);
+                    split[m.Project] = split.GetValueOrDefault(m.Project) + 1;
+                }
+            }
+        }
+        foreach (var (project, count) in split)
+            SiteHistory.Write(c, tx, project, SiteHistory.SiteUpdated,
+                $"Связанные коллизии: результаты Navisworks одной пары элементов больше не склеиваются — добавлено {Fmt.Plural(count, "коллизия", "коллизии", "коллизий")}",
+                null, null);
+        Exec(c, tx, "DELETE FROM Meta WHERE Key = 'SplitRelated'");
+        tx.Commit();
+        _log.LogInformation("Связанные коллизии: добавлено {Count}, осталось склеенными {Left}", split.Values.Sum(), left);
     }
 
     /// <summary>Статус, поставленный человеком (последняя смена статуса — не от загрузки); нет — null.</summary>
@@ -770,14 +870,22 @@ public sealed class ReportImporter
         return list;
     }
 
-    /// <summary>Известные коллизии проверки.</summary>
+    /// <summary>Известные коллизии проверки — с номером Navisworks и точкой последнего появления (узнавание внутри пары).</summary>
     private static List<KnownClash> KnownClashes(SqliteConnection c, SqliteTransaction tx, long testId)
     {
         var list = new List<KnownClash>();
-        using var cmd = ClashStore.Command(c, "SELECT Id, IdentityKey, State FROM Clashes WHERE TestId = $t", ("$t", testId));
+        using var cmd = ClashStore.Command(c, """
+            SELECT cl.Id, cl.IdentityKey, cl.State, o.Guid, o.X, o.Y, o.Z
+            FROM Clashes cl LEFT JOIN Occurrences o ON o.Id = cl.LastOccurrenceId WHERE cl.TestId = $t
+            """, ("$t", testId));
         cmd.Transaction = tx;
         using var r = cmd.ExecuteReader();
-        while (r.Read()) list.Add(new KnownClash { Id = r.GetInt64(0), IdentityKey = r.GetString(1), State = (ClashState)r.GetInt32(2) });
+        while (r.Read())
+            list.Add(new KnownClash
+            {
+                Id = r.GetInt64(0), IdentityKey = r.GetString(1), State = (ClashState)r.GetInt32(2), Guid = r.IsDBNull(3) ? null : r.GetString(3),
+                Point = r.IsDBNull(4) || r.IsDBNull(5) || r.IsDBNull(6) ? null : new ClashPoint { X = r.GetDouble(4), Y = r.GetDouble(5), Z = r.GetDouble(6) },
+            });
         return list;
     }
 
@@ -792,15 +900,17 @@ public sealed class ReportImporter
         return id;
     }
 
-    /// <summary>Появление в отчёте: первый результат пары; points — сколько всего результатов Navisworks на эту пару.</summary>
-    private void AddOccurrence(SqliteConnection c, SqliteTransaction tx, long clashId, long reportId, ClashReport report, ClashResult r, int points,
+    /// <summary>
+    /// Появление в отчёте — один результат Navisworks (с 18.11.2026; Points — 1, раньше — сколько результатов пары склеено).
+    /// </summary>
+    private void AddOccurrence(SqliteConnection c, SqliteTransaction tx, long clashId, long reportId, ClashReport report, ClashResult r,
         bool makeLast, string reportDate)
     {
         var image = CopyImage(reportId, report, r);
         var occId = Insert(c, tx, """
-            INSERT INTO Occurrences(ClashId, ReportId, Name, NavisStatus, Image, X, Y, Z, Distance, Created, GridLocation, GroupName, Description, Points)
-            VALUES($c, $r, $n, $s, $img, $x, $y, $z, $dist, $cr, $g, $gr, $desc, $pts)
-            """, ("$c", clashId), ("$r", reportId), ("$n", r.Name), ("$s", (int)r.Status), ("$img", image), ("$pts", Math.Max(points, 1)),
+            INSERT INTO Occurrences(ClashId, ReportId, Name, NavisStatus, Image, X, Y, Z, Distance, Created, GridLocation, GroupName, Description, Points, Guid)
+            VALUES($c, $r, $n, $s, $img, $x, $y, $z, $dist, $cr, $g, $gr, $desc, 1, $guid)
+            """, ("$c", clashId), ("$r", reportId), ("$n", r.Name), ("$s", (int)r.Status), ("$img", image), ("$guid", r.Guid),
             ("$x", r.Point?.X), ("$y", r.Point?.Y), ("$z", r.Point?.Z), ("$dist", r.Distance),
             ("$cr", r.Created.HasValue ? Database.Time(r.Created.Value) : null), ("$g", r.GridLocation), ("$gr", r.GroupName), ("$desc", r.Description));
         for (var i = 0; i < r.Elements.Count; i++)

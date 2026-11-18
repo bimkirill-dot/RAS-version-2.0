@@ -404,7 +404,7 @@
                                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
                             </button>
                         </div>
-                        <ClashPanel ClashId="_view.SelectedId.Value" Compact="true" Changed="OnPanelChanged" />
+                        <ClashPanel ClashId="_view.SelectedId.Value" Compact="true" Changed="OnPanelChanged" Open="OpenRelated" />
                     </aside>
                 }
             }
@@ -1921,6 +1921,16 @@
         if (e.Key == "ArrowDown") await Move(1);
         else if (e.Key == "ArrowUp") await Move(-1);
         else if (e.Key == "Escape") await CloseCard();
+    }
+
+    /// <summary>Связанная коллизия из карточки — в той же карточке; есть в списке — строка видна.</summary>
+    private async Task OpenRelated(long id)
+    {
+        ShowCard(id);
+        if (!_visible.Any(x => x.Id == id)) return;
+        _page = PageOf(id);
+        StateHasChanged();
+        await JS.InvokeVoidAsync("ras.reveal", "row-" + id);
     }
 
     /// <summary>В карточке сменили статус или добавили комментарий: обновить список; по желанию — к следующей.</summary>
