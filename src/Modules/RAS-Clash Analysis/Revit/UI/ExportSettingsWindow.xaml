@@ -425,7 +425,7 @@
             <!-- ══ Экспорт RVT — для заказчика (разработчик, 08.11.2026): проверка при открытии, рабочие наборы, что с уже лежащим, имя ══ -->
             <StackPanel x:Name="RvtSection" Visibility="Collapsed">
                 <DockPanel Style="{StaticResource HeadBar}">
-                    <TextBlock Style="{StaticResource Head}" Text="Выгрузка RVT" />
+                    <TextBlock Style="{StaticResource Head}" Text="Экспорт RVT" />
                 </DockPanel>
                 <Border Style="{StaticResource OptionRow}">
                     <Grid>
@@ -466,8 +466,9 @@
                 <Border Style="{StaticResource OptionRow}">
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="320" /><ColumnDefinition /></Grid.ColumnDefinitions>
-                        <TextBlock Style="{StaticResource OptionName}" Text="Удалять перед сохранением" VerticalAlignment="Top" Margin="0,3,14,0" />
-                        <WrapPanel Grid.Column="1" x:Name="RvtRemoveList" />
+                        <TextBlock Style="{StaticResource OptionName}" Text="Удалять перед экспортом" VerticalAlignment="Top" Margin="0,3,14,0" />
+                        <!-- каждая галочка — своей строкой (разработчик, 18.11.2026) -->
+                        <StackPanel Grid.Column="1" x:Name="RvtRemoveList" />
                     </Grid>
                 </Border>
                 <Border Style="{StaticResource OptionRow}">
@@ -486,7 +487,7 @@
                     <TextBlock DockPanel.Dock="Left" FontFamily="Segoe MDL2 Assets" FontSize="14" Text="&#xE946;" Foreground="{DynamicResource Muted}"
                                Margin="0,1,8,0" VerticalAlignment="Top" />
                     <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12"
-                               Text="Каждая модель строки открывается отсоединённо (если у строки стоит и NWC — тем же открытием, после NWC), из неё удаляется то, что отмечено в «Удалять перед сохранением» и «Удалять DWG», — три раза выполняется очистка от неиспользуемого, и модель сохраняется в папку RVT строки в своей версии Revit. В Revit 2023 стандартной очистки для плагинов нет — удаляются неиспользуемые семейства и типы; в Revit 2026 — стандартная очистка." />
+                               Text="Каждая модель строки открывается отсоединённо (если у строки стоит и NWC — тем же открытием, после NWC), из неё удаляется то, что отмечено в «Удалять перед экспортом» и «Удалять DWG», — три раза выполняется очистка от неиспользуемого, и модель сохраняется в папку RVT строки в своей версии Revit. В Revit 2023 стандартной очистки для плагинов нет — удаляются неиспользуемые семейства и типы; в Revit 2026 — стандартная очистка." />
                 </DockPanel>
             </StackPanel>
 
