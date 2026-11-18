@@ -141,7 +141,7 @@ namespace RASv2.ClashAnalysis.Logic
         /// <summary>«модель», «модели», «моделей» — по числу.</summary>
         public static string ModelsWord(int n) => Word(n, "модель", "модели", "моделей");
 
-        private static string Word(int n, string one, string few, string many)
+        public static string Word(int n, string one, string few, string many)
         {
             var d = n % 10;
             var dd = n % 100;

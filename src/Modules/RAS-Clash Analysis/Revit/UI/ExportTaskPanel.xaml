@@ -112,6 +112,33 @@
             <Setter Property="FontSize" Value="12" />
             <Setter Property="ToolTip" Value="Вставить в строку" />
         </Style>
+        <!-- метка отдела над таблицей моделей — быстрый отбор (разработчик, 18.11.2026) -->
+        <Style x:Key="DepChip" TargetType="ToggleButton">
+            <Setter Property="Margin" Value="0,0,6,0" />
+            <Setter Property="Padding" Value="9,1" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="{DynamicResource Fg}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" Background="Transparent" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Hover}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="Browse" TargetType="Button" BasedOn="{StaticResource IconButton}">
             <Setter Property="Grid.Column" Value="2" />
             <Setter Property="VerticalAlignment" Value="Top" />
@@ -208,12 +235,39 @@
                 <Border x:Name="ModelsPanel" Background="{DynamicResource Row}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
                         CornerRadius="4" Padding="4" Margin="0,0,0,8">
                     <DockPanel>
+                        <!-- поиск, «Выделить все» / «Снять выделение», «Только отключённые», отделы (разработчик, 18.11.2026: «вбиваю AR —
+                             остаются только AR, выделяю все и отключаю галочки») -->
+                        <StackPanel DockPanel.Dock="Top" Margin="9,4,3,6">
+                            <DockPanel>
+                                <Button x:Name="ModelsUnselect" DockPanel.Dock="Right" Style="{StaticResource SideLink}" Margin="12,0,0,0"
+                                        Content="Снять выделение" Click="ModelsUnselect_Click" />
+                                <Button x:Name="ModelsSelectAll" DockPanel.Dock="Right" Style="{StaticResource SideLink}" Margin="12,0,0,0"
+                                        Content="Выделить все" Click="ModelsSelectAll_Click"
+                                        ToolTip="Выделить все модели, что видны в таблице; галочка у одной из выделенных — у всех" />
+                                <Grid>
+                                    <!-- подсказка — пока поле пустое и не в фокусе -->
+                                    <TextBox x:Name="ModelsSearch" TextChanged="ModelsSearch_Changed" GotKeyboardFocus="ModelsSearch_Changed"
+                                             LostKeyboardFocus="ModelsSearch_Changed" Padding="4,2,24,2" />
+                                    <TextBlock x:Name="ModelsSearchHint" Text="Поиск: модель, имя NWC, блок" Foreground="{DynamicResource Muted}"
+                                               Margin="9,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
+                                    <Button x:Name="ModelsSearchClear" Style="{StaticResource IconButton}" Content="&#xE711;" FontSize="10" Width="22" Height="20"
+                                            HorizontalAlignment="Right" Margin="0,0,2,0" Visibility="Collapsed" ToolTip="Очистить" Click="ModelsSearchClear_Click" />
+                                </Grid>
+                            </DockPanel>
+                            <WrapPanel Margin="0,6,0,0">
+                                <CheckBox x:Name="ModelsOnlyOff" Content="Только отключённые" VerticalAlignment="Center" Margin="0,0,14,0"
+                                          Checked="ModelsFilter_Changed" Unchecked="ModelsFilter_Changed" />
+                                <WrapPanel x:Name="ModelsDeps" VerticalAlignment="Center"
+                                           ToolTip="Отдел из имени модели (коды — в шестерёнке); выбрано несколько — модели любого из них" />
+                            </WrapPanel>
+                        </StackPanel>
                         <Grid DockPanel.Dock="Top" Margin="9,2,3,4">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="36" />
                                 <ColumnDefinition Width="3*" />
                                 <ColumnDefinition Width="{Binding NwcColumn}" />
                                 <ColumnDefinition Width="46" />
+                                <ColumnDefinition Width="{Binding SubColumn}" />
                                 <ColumnDefinition Width="{Binding PathColumn}" />
                                 <ColumnDefinition Width="112" />
                                 <ColumnDefinition Width="30" />
@@ -222,11 +276,14 @@
                             <Button Grid.Column="1" x:Name="SortName" Style="{StaticResource SortHead}" Tag="Name" Click="ModelsSort_Click" />
                             <Button Grid.Column="2" x:Name="SortNwc" Style="{StaticResource SortHead}" Tag="Nwc" Click="ModelsSort_Click" Visibility="{Binding NwcTableVisibility}" />
                             <Button Grid.Column="3" x:Name="SortBlock" Style="{StaticResource SortHead}" Tag="Block" Click="ModelsSort_Click" />
-                            <Button Grid.Column="4" x:Name="SortPath" Style="{StaticResource SortHead}" Tag="Path" Click="ModelsSort_Click" Visibility="{Binding WideTableVisibility}"
+                            <!-- в какой подзадаче модель — у задачи с подзадачами (разработчик, 18.11.2026) -->
+                            <Button Grid.Column="4" x:Name="SortSub" Style="{StaticResource SortHead}" Tag="Sub" Click="ModelsSort_Click"
+                                    Visibility="{Binding SubVisibility}" ToolTip="В какой подзадаче модель" />
+                            <Button Grid.Column="5" x:Name="SortPath" Style="{StaticResource SortHead}" Tag="Path" Click="ModelsSort_Click" Visibility="{Binding WideTableVisibility}"
                                     ToolTip="Где модель: папка на Revit Server или сетевая папка" />
-                            <Button Grid.Column="5" x:Name="SortDate" Style="{StaticResource SortHead}" Tag="Date" Click="ModelsSort_Click" />
+                            <Button Grid.Column="6" x:Name="SortDate" Style="{StaticResource SortHead}" Tag="Date" Click="ModelsSort_Click" />
                             <!-- «+» — добавить модели (разработчик, 09.11.2026: «вместо огромной кнопки — плюсик в таблице, как у задач») -->
-                            <Button Grid.Column="6" x:Name="AddModels" Style="{StaticResource IconButton}" Content="&#xE710;" Width="26" Height="24"
+                            <Button Grid.Column="7" x:Name="AddModels" Style="{StaticResource IconButton}" Content="&#xE710;" Width="26" Height="24"
                                     FontSize="12" Margin="0,-4,0,-4" HorizontalAlignment="Center" Click="AddModels_Click"
                                     ToolTip="Добавить модели Revit или готовые NWC…" />
                         </Grid>
@@ -269,25 +326,29 @@
                                             <ColumnDefinition Width="3*" />
                                             <ColumnDefinition Width="{Binding DataContext.NwcColumn, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                                             <ColumnDefinition Width="46" />
+                                            <ColumnDefinition Width="{Binding DataContext.SubColumn, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                                             <ColumnDefinition Width="{Binding DataContext.PathColumn, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                                             <ColumnDefinition Width="112" />
                                             <ColumnDefinition Width="30" />
                                         </Grid.ColumnDefinitions>
+                                        <!-- у задачи с подзадачами — тоже: ставится во всех подзадачах, где модель есть (18.11.2026) -->
                                         <CheckBox VerticalAlignment="Center" IsChecked="{Binding On, Mode=OneWay}" Click="ModelOn_Click"
-                                                  IsEnabled="{Binding DataContext.ModelsOwn, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                  ToolTip="Снята — модель не делается: ни NWC, ни RVT, ни пересохранение. Выделено несколько (Ctrl, Shift) — у всех выделенных" />
+                                                  ToolTip="{Binding DataContext.ModelOnTip, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                                         <TextBlock Grid.Column="1" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                                    Margin="0,0,10,0" Opacity="{Binding RowOpacity}" />
                                         <TextBlock Grid.Column="2" Text="{Binding NwcName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                                    Visibility="{Binding DataContext.NwcTableVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                    Margin="0,0,10,0" Foreground="{DynamicResource Muted}" Opacity="{Binding RowOpacity}" />
                                         <TextBlock Grid.Column="3" Text="{Binding Block}" VerticalAlignment="Center" Opacity="{Binding RowOpacity}" />
+                                        <TextBlock Grid.Column="4" Text="{Binding Subtasks}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                                   Visibility="{Binding DataContext.SubVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                   Margin="0,0,10,0" Opacity="{Binding RowOpacity}" />
                                         <!-- где модель (разработчик, 09.11.2026: вместо версии Revit — «путь на Revit Server») -->
-                                        <TextBlock Grid.Column="4" Text="{Binding PathText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                        <TextBlock Grid.Column="5" Text="{Binding PathText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                                    Visibility="{Binding DataContext.WideTableVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                    Margin="0,0,10,0" Foreground="{DynamicResource Muted}" Opacity="{Binding RowOpacity}" />
-                                        <TextBlock Grid.Column="5" Text="{Binding ModifiedText}" VerticalAlignment="Center" Opacity="{Binding RowOpacity}" />
-                                        <Button Grid.Column="6" Content="&#xE74D;" ToolTip="Убрать модель" Click="DeleteModel_Click"
+                                        <TextBlock Grid.Column="6" Text="{Binding ModifiedText}" VerticalAlignment="Center" Opacity="{Binding RowOpacity}" />
+                                        <Button Grid.Column="7" Content="&#xE74D;" ToolTip="Убрать модель" Click="DeleteModel_Click"
                                                 Visibility="{Binding DataContext.ModelsEditVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}">
                                             <Button.Style>
                                                 <Style TargetType="Button" BasedOn="{StaticResource IconButton}">

@@ -166,6 +166,11 @@ namespace RASv2.ClashAnalysis.Logic
         /// <summary>«за период» — конец.</summary>
         [DataMember(Order = 4, EmitDefaultValue = false)] public DateTime? To { get; set; }
 
+        /// <summary>Тот же отбор (оба null — тоже): включён ли, как, с какой и по какую дату.</summary>
+        public static bool Same(ModelDateFilter a, ModelDateFilter b) =>
+            a == null || b == null ? a == null && b == null
+            : a.On == b.On && a.Mode == b.Mode && a.From?.Date == b.From?.Date && a.To?.Date == b.To?.Date;
+
         /// <summary>Модель выгружать: отбор выключен, дата не известна или изменена в срок.</summary>
         public bool Passes(DateTime? modified)
         {
@@ -318,6 +323,48 @@ namespace RASv2.ClashAnalysis.Logic
             return all;
         }
 
+        /// <summary>Строки без подзадач под task (или сама task), у которых есть модель с этим путём.</summary>
+        public static List<ExportTask> LeavesWith(ExportTask task, string path) =>
+            task.Self().Where(t => t.Children.Count == 0 &&
+                (ModelsOf(t) ?? new List<ExportModel>()).Any(m => string.Equals(m?.Path, path, StringComparison.OrdinalIgnoreCase))).ToList();
+
+        /// <summary>
+        /// Галочки моделей задачи с подзадачами (разработчик, 18.11.2026: «через задачу управлять галочками выгрузки в
+        /// подзадачах»): off — путь модели → снята ли; ставится у всех строк без подзадач под task, где модель есть. Сколько галочек
+        /// поменялось.
+        /// </summary>
+        public static int SetModelsOff(ExportTask task, IReadOnlyDictionary<string, bool> off)
+        {
+            var changed = 0;
+            foreach (var leaf in task.Self().Where(t => t.Children.Count == 0))
+            {
+                // у строки без подзадач список свой (SettleModels); старый файл без него — копия того, что брала сверху
+                if (leaf.Settings.Models == null) leaf.Settings.Models = (ModelsOf(leaf) ?? new List<ExportModel>()).Select(m => m.Clone()).ToList();
+                foreach (var m in leaf.Settings.Models)
+                    if (m?.Path != null && off.TryGetValue(m.Path, out var o) && m.Off != o)
+                    {
+                        m.Off = o;
+                        changed++;
+                    }
+            }
+            return changed;
+        }
+
+        /// <summary>
+        /// Отбор «отредактированные» задачи — и её подзадачам (разработчик, 18.11.2026: «если я изменил эти настройки в задаче, то
+        /// на подзадачи тоже действовало»): свой отбор подзадач (любой глубины) снимается — берут сверху. Сколько было своих.
+        /// </summary>
+        public static int InheritEdited(ExportTask task)
+        {
+            var n = 0;
+            foreach (var t in task.Self().Where(t => t != task && t.Settings.Edited != null))
+            {
+                t.Settings.Edited = null;
+                n++;
+            }
+            return n;
+        }
+
         /// <summary>Строка без подзадач под task (или сама task), у которой есть модель с этим путём; нет — task.</summary>
         public static ExportTask LeafWith(ExportTask task, string path) =>
             task.Self().Where(t => t.Children.Count == 0).FirstOrDefault(t =>
@@ -464,7 +511,8 @@ namespace RASv2.ClashAnalysis.Logic
             return new RowColumns
             {
                 Subtasks = task.Children.Count > 0 ? task.Children.Count.ToString() : none,
-                Models = models.Count.ToString(),
+                // часть моделей отключена — «6 из 8» (разработчик, 18.11.2026)
+                Models = models.Any(m => m.Off) ? models.Count(m => !m.Off) + " из " + models.Count : models.Count.ToString(),
                 ModelsFrom = task.Children.Count > 0 ? null : InheritedFrom(task, s => s.Models),
                 Tests = tests.Count > 0 ? string.Join(", ", tests.Select(FileName)) : none,
                 TestsFrom = tests.Count > 0 ? InheritedFrom(task, s => s.TestsFiles) : null,

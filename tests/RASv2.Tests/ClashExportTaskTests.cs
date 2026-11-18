@@ -642,6 +642,38 @@ namespace RASv2.Tests
                     try { Directory.Delete(dir, true); } catch (IOException) { }
                 }
             });
+            yield return Case("галочки моделей через задачу — во всех подзадачах; отбор «отредактированные» задачи — и подзадачам (18.11.2026)", () =>
+            {
+                var roots = Sample(out var high, out var mid);
+                var top = roots[0];
+                ExportNodes.SettleModels(top);
+                var s1 = high.Children[0];
+                var path = s1.Settings.Models[0].Path;
+                var leaves = ExportNodes.LeavesWith(top, path);
+                Check(leaves.Count == 2 && leaves.Contains(s1) && leaves.Contains(mid),
+                      "в каких подзадачах: " + string.Join(", ", leaves.Select(t => t.Name)));
+                var off = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase) { [path.ToUpperInvariant()] = true };
+                var changed = ExportNodes.SetModelsOff(top, off);
+                Check(changed == leaves.Count && leaves.All(t => t.Settings.Models.First(m => string.Equals(m.Path, path, StringComparison.OrdinalIgnoreCase)).Off),
+                      "снята во всех подзадачах, где есть: " + changed);
+                Check(ExportNodes.ModelsOf(top).First(m => m.Path == path).Off, "у задачи — снята");
+                Check(ExportNodes.SetModelsOff(top, off) == 0, "повтор ничего не меняет");
+                var others = top.Self().Where(t => t.Children.Count == 0).SelectMany(t => t.Settings.Models).Where(m => m.Path != path);
+                Check(others.All(m => !m.Off), "другие модели не тронуты");
+                // число моделей в списке задач — «из», если часть отключена
+                var rows = ExportNodes.Rows(roots, new HashSet<ExportTask>());
+                Check(ExportNodes.Columns(rows[0]).Models == "4 из 5", "столбец «Модели»: " + ExportNodes.Columns(rows[0]).Models);
+                // отбор «отредактированные»: свой у подзадач снимается
+                s1.Settings.Edited = new ModelDateFilter { On = true, From = new DateTime(2026, 11, 1) };
+                mid.Settings.Edited = new ModelDateFilter { On = false };
+                top.Settings.Edited = new ModelDateFilter { On = true, From = new DateTime(2026, 11, 10) };
+                Check(ExportNodes.InheritEdited(top) == 2 && s1.Settings.Edited == null && mid.Settings.Edited == null && top.Settings.Edited != null,
+                      "свой отбор подзадач снят, у задачи остался");
+                Check(ModelDateFilter.Same(ExportNodes.EditedOf(s1), top.Settings.Edited), "подзадача берёт от задачи");
+                Check(ModelDateFilter.Same(null, null) && !ModelDateFilter.Same(null, new ModelDateFilter())
+                      && !ModelDateFilter.Same(new ModelDateFilter { On = true, From = new DateTime(2026, 1, 1) }, new ModelDateFilter { On = true, From = new DateTime(2026, 1, 2) }),
+                      "сравнение отборов");
+            });
             yield return Case("модели задачи с подзадачами — из подзадач (12.11.2026); дата изменения модели Revit Server", () =>
             {
                 var roots = Sample(out var high, out var mid);
