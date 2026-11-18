@@ -124,6 +124,11 @@ namespace RASv2.ClashAnalysis.Logic
         /// (12.11.2026: «чтобы у каждой подзадачи тоже можно было отключить»): null — от уровня выше, нигде — снята.
         /// </summary>
         [DataMember(Order = 27, EmitDefaultValue = false)] public bool? DeleteEmptyReports { get; set; }
+        /// <summary>
+        /// Расписание (разработчик, 18.11.2026: «заранее планировать задачи и выполнять в определённое время»): null — от строки выше
+        /// (у задачи — нет расписания); своё у подзадачи — по нему, в запуск задачи по расписанию она не входит.
+        /// </summary>
+        [DataMember(Order = 28, EmitDefaultValue = false)] public ExportSchedule Schedule { get; set; }
 
         /// <summary>Задача верхнего уровня: всё своё, по умолчанию — регламент 15.10 (вида нет — из общих настроек).</summary>
         /// <summary>
@@ -144,7 +149,7 @@ namespace RASv2.ClashAnalysis.Logic
             HideNames = HideNames?.ToList(), ReportFormats = ReportFormats?.ToList(), Export = Export?.Clone(),
             HideSets = HideSets?.Select(h => h.Clone()).ToList(), MakeReports = MakeReports, Edited = Edited?.Clone(), NoNwc = NoNwc, Skipped = Skipped, NoTestsRun = NoTestsRun,
             MakeRvt = MakeRvt, RvtFolder = RvtFolder, Resave = Resave, Rvt = Rvt?.Clone(),
-            ResaveOptions = ResaveOptions?.Clone(), DeleteEmptyReports = DeleteEmptyReports,
+            ResaveOptions = ResaveOptions?.Clone(), DeleteEmptyReports = DeleteEmptyReports, Schedule = Schedule?.Clone(),
         };
     }
 
@@ -442,6 +447,8 @@ namespace RASv2.ClashAnalysis.Logic
         public static List<HideSet> HideSetsOf(ExportTask task) => Get(task, s => s.HideSets);
         /// <summary>Отбор моделей по дате изменения: свой или уровня выше; нигде — нет (выгружать все).</summary>
         public static ModelDateFilter EditedOf(ExportTask task) => OwnerOf(task, s => s.Edited)?.Settings.Edited;
+        /// <summary>Расписание строки — своё или ближайшее выше; нигде — null (18.11.2026).</summary>
+        public static ExportSchedule ScheduleOf(ExportTask task) => OwnerOf(task, s => s.Schedule)?.Settings.Schedule;
         /// <summary>
         /// Строка выгружает отчёты: «Формировать отчёты» у строки без подзадач. Без «NWF» — по готовой NWF строки (разработчик,
         /// 08.11.2026: «каждая галочка работает и по отдельности: стоят только отчёты — плагин находит NWF, обновляет проверки и

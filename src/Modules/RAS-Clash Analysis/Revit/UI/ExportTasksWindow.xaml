@@ -144,6 +144,7 @@
                         <ColumnDefinition Width="76" />
                         <ColumnDefinition Width="76" />
                         <ColumnDefinition Width="104" />
+                        <ColumnDefinition Width="{Binding Schedule}" />
                         <ColumnDefinition Width="{Binding Time}" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Style="{StaticResource ColHead}" Text="Название" Margin="66,0,10,0" />
@@ -161,7 +162,10 @@
                         </Border>
                     </Grid>
                     <TextBlock Grid.Column="7" Style="{StaticResource ColHead}" Text="Запуск" ToolTip="Когда строку запускали последний раз" />
-                    <TextBlock Grid.Column="8" Style="{StaticResource ColHead}" Text="Время" Visibility="{Binding TimeVisibility}"
+                    <!-- ближайший запуск по расписанию (18.11.2026); Segoe MDL2: E823 — часы -->
+                    <TextBlock Grid.Column="8" Style="{StaticResource ColHead}" FontFamily="Segoe MDL2 Assets" Text="&#xE823;"
+                               Visibility="{Binding ScheduleVisibility}" ToolTip="Ближайший запуск по расписанию" />
+                    <TextBlock Grid.Column="9" Style="{StaticResource ColHead}" Text="Время" Visibility="{Binding TimeVisibility}"
                                ToolTip="Сколько займёт — по прошлым выгрузкам" />
                 </Grid>
             </Border>
@@ -187,6 +191,7 @@
                                         <ColumnDefinition Width="76" />
                                         <ColumnDefinition Width="76" />
                                         <ColumnDefinition Width="104" />
+                                        <ColumnDefinition Width="{Binding Layout.Schedule}" />
                                         <ColumnDefinition Width="{Binding Layout.Time}" />
                                     </Grid.ColumnDefinitions>
                                     <!-- линия дерева — от стрелки строки выше вдоль подзадач -->
@@ -273,10 +278,12 @@
                                                 Click="Retry_Click" Visibility="{Binding ResaveRetryVisibility}" ToolTip="Повторить только пересохранение с ошибками" />
                                     </StackPanel>
                                     <TextBlock Grid.Column="7" Style="{StaticResource Cell}" Text="{Binding RunAt}" ToolTip="{Binding RunAtTip}" />
-                                    <TextBlock Grid.Column="8" Style="{StaticResource Cell}" Text="{Binding TimeText}" Foreground="{DynamicResource Muted}"
+                                    <TextBlock Grid.Column="8" Style="{StaticResource Cell}" Text="{Binding ScheduleText}" Foreground="{Binding ScheduleBrush}"
+                                               ToolTip="{Binding ScheduleTip}" ToolTipService.ShowDuration="60000" Visibility="{Binding Layout.ScheduleVisibility}" />
+                                    <TextBlock Grid.Column="9" Style="{StaticResource Cell}" Text="{Binding TimeText}" Foreground="{DynamicResource Muted}"
                                                ToolTip="{Binding TimeTip}" Visibility="{Binding Layout.TimeVisibility}" />
                                     <!-- фон — как у строки под мышью и выбранной: кнопки видны только у них -->
-                                    <StackPanel Grid.ColumnSpan="9" HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center"
+                                    <StackPanel Grid.ColumnSpan="10" HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center"
                                                 Style="{StaticResource RowActions}" Background="{DynamicResource Hover}">
                                         <Button Style="{StaticResource RowIcon}" Content="&#xE768;" Click="Run_Click" ToolTip="Выгрузить NWC и собрать NWF" />
                                         <!-- повторить все ошибки прошлого запуска — NWC и NWF одним запуском (08.11.2026) -->

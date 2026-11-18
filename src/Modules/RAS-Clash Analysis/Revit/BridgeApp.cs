@@ -44,6 +44,12 @@ namespace RASv2.ClashAnalysis
         private string _exportDir;
         // этот Revit запущен фоновым выгрузчиком NWC (модели своей версии для Revit другой версии) — иначе null
         private NwcWorker _worker;
+        // этот Revit открыт планировщиком Windows — выгрузка по расписанию (18.11.2026); иначе — обычный: пропуски при запуске, уведомления
+        private bool _scheduled;
+        private bool _scheduleStarted, _scheduleChecked;
+        private UIApplication _app;
+        private System.Threading.Timer _waker;
+        private System.Windows.Threading.DispatcherTimer _toasts;
 
         internal void Start(IModuleContext context)
         {
@@ -100,8 +106,10 @@ namespace RASv2.ClashAnalysis
             events.DocumentOpened((s, e) => _views.Opened(e.Document));
             events.DocumentClosing((s, e) => _views.Closing(e.Document));
 
-            // фоновый выгрузчик — без моста: «Показать в Revit» с сайта не должна уйти в свёрнутый Revit без человека
-            if (_worker != null) return;
+            _scheduled = _worker == null && Environment.GetEnvironmentVariable(ScheduleBook.EnvVar) == "1";
+            if (_scheduled) _log.Info("Расписание: Revit открыт планировщиком Windows — выгрузит, что пора, и закроется");
+            // фоновый выгрузчик и Revit по расписанию — без моста: «Показать в Revit» с сайта не должна уйти в свёрнутый Revit без человека
+            if (_worker != null || _scheduled) return;
             _server = BridgeServer.Start(_site, () => _status, _queue.Ask, _log);
             if (_server != null) _log.Info("Мост запущен: 127.0.0.1:" + _server.Port + ", сайт — " + _site);
         }
@@ -242,12 +250,177 @@ namespace RASv2.ClashAnalysis
         {
             if (!(sender is UIApplication app)) return;
             _worker?.OnIdling(app);
+            _app = app;
+            if (_scheduled && !_scheduleStarted)
+            {
+                _scheduleStarted = true;
+                StartScheduled(app);
+            }
+            else if (!_scheduled && _worker == null && !_scheduleChecked)
+            {
+                _scheduleChecked = true;
+                CheckSchedule(app);
+            }
             _queue.EnsureEvent();
             _views.OnIdling();
             if (DateTime.UtcNow - _statusAt < StatusEvery) return;
             _statusAt = DateTime.UtcNow;
             _status = BridgeProtocol.Write(Status(app));
         }
+
+        // ── расписание «Менеджера задач» (DECISIONS.md модуля, «Расписание задач», 18.11.2026) ──
+
+        /// <summary>
+        /// Revit открыт планировщиком Windows: свернуться, открыть «Менеджер задач» (свёрнутым), выгрузить, что пора, — по очереди, без
+        /// вопросов; потом закрыться. Свёрнутый Revit без мыши может не взяться за внешнее событие — будить пустым сообщением.
+        /// </summary>
+        private void StartScheduled(UIApplication app)
+        {
+            try
+            {
+                var main = app.MainWindowHandle;
+                ShowWindow(main, ShowMinNoActive);
+                _waker = new System.Threading.Timer(_ => PostMessage(main, 0, IntPtr.Zero, IntPtr.Zero), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+                ShowExportTasks(app);
+                if (_tasksWindow == null)
+                {
+                    Exit(app, "окно «Менеджера задач» не открылось");
+                    return;
+                }
+                _tasksWindow.WindowState = System.Windows.WindowState.Minimized;
+                _tasksWindow.RunScheduled(() => Exit(app, "выгрузка по расписанию закончена"));
+            }
+            catch (Exception ex)
+            {
+                _log.Error("Расписание: выгрузка не запустилась", ex);
+                Exit(app, "ошибка");
+            }
+        }
+
+        private void Exit(UIApplication app, string why)
+        {
+            _waker?.Dispose();
+            _log.Info("Расписание: " + why + " — Revit закрывается");
+            try
+            {
+                app.PostCommand(RevitCommandId.LookupPostableCommandId(PostableCommand.ExitRevit));
+            }
+            catch (Exception ex)
+            {
+                _log.Error("Расписание: Revit не закрылся", ex);
+            }
+        }
+
+        /// <summary>
+        /// Обычный Revit, при запуске: учёт расписаний и запись в планировщике — по задачам; пропущенные и выполненные с ошибками —
+        /// одним окном; дальше раз в 30 с — уведомление, если выгрузка по расписанию кончилась, пока Revit открыт.
+        /// </summary>
+        private void CheckSchedule(UIApplication app)
+        {
+            try
+            {
+                // внешнее событие — здесь (в простое Revit можно): кнопки окна пропусков открывают «Менеджер задач» уже не из Revit
+                if (_revitCalls == null) _revitCalls = new RevitCalls((what, ex) => _log.Error(what, ex));
+                var roots = new ExportStore(_exportDir, Environment.UserName).LoadProjects();
+                ScheduleTask.Update(roots, (what, ex) => _log.Error(what, ex));
+                var book = ScheduleBook.Load();
+                var now = DateTime.Now;
+                var notices = ScheduleBook.Due(book, roots, now).Where(d => d.Missed)
+                    .Select(d => new ScheduleNotice { Key = d.Entry.Key, Name = d.Entry.Name, MissedAt = d.At }).ToList();
+                foreach (var e in book.Entries.Where(e => !e.Notified && e.DoneAt != null))
+                {
+                    e.Notified = true;
+                    if (e.Errors > 0 || (e.Notes?.Count ?? 0) > 0) notices.Add(new ScheduleNotice { Key = e.Key, Name = e.Name, Result = e });
+                }
+                ScheduleBook.Save(book);
+                if (notices.Count > 0)
+                {
+                    var window = new ScheduleWindow(notices, n => WithTasks(app, w => w.RunOwnerNow(n.Key)), Skip, OpenJournal,
+                        n => WithTasks(app, w => w.RetryOwner(n.Key)));
+                    new WindowInteropHelper(window).Owner = app.MainWindowHandle;
+                    window.Show();
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.Error("Расписание: проверка при запуске Revit не прошла", ex);
+            }
+            _toasts = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+            _toasts.Tick += (s, e) => Toasts();
+            _toasts.Start();
+        }
+
+        /// <summary>«Не выполнять» — пропущенный запуск обработан, ждать следующего; что ответить в окне.</summary>
+        private string Skip(ScheduleNotice n)
+        {
+            try
+            {
+                var roots = new ExportStore(_exportDir, Environment.UserName).LoadProjects();
+                var book = ScheduleBook.Load();
+                var e = book.Entries.FirstOrDefault(x => x.Key == n.Key);
+                if (e != null && n.MissedAt != null && e.Handled < n.MissedAt.Value) e.Handled = n.MissedAt.Value;
+                ScheduleBook.Save(book);
+                var owner = ScheduleBook.Owners(roots).FirstOrDefault(o => ScheduleBook.KeyOf(o) == n.Key);
+                var next = owner == null ? null : ScheduleBook.NextOf(book, owner, DateTime.Now);
+                return "Не выполняется. " + (next != null ? "Следующий запуск — " + ExportSchedule.Full(next.Value) + "." : "Запусков по расписанию больше нет.");
+            }
+            catch (Exception ex)
+            {
+                _log.Error("Расписание: «Не выполнять» не записано", ex);
+                return "Не записалось — окно появится при следующем запуске Revit.";
+            }
+        }
+
+        /// <summary>«Менеджер задач» — открыть (или вперёд) и сделать в нём что-то.</summary>
+        private void WithTasks(UIApplication app, Action<ExportTasksWindow> action)
+        {
+            try
+            {
+                ShowExportTasks(app);
+                if (_tasksWindow != null) action(_tasksWindow);
+            }
+            catch (Exception ex)
+            {
+                _log.Error("Расписание: «Менеджер задач» не открылся", ex);
+            }
+        }
+
+        private void OpenJournal(string path)
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                _log.Error("Расписание: журнал не открылся — " + path, ex);
+            }
+        }
+
+        /// <summary>Выгрузка по расписанию кончилась, пока этот Revit открыт, — уведомление внизу справа.</summary>
+        private void Toasts()
+        {
+            try
+            {
+                var path = ScheduleBook.FilePath;
+                if (!File.Exists(path)) return;
+                var book = ScheduleBook.Load();
+                var fresh = book.Entries.Where(e => !e.Notified && e.DoneAt != null).ToList();
+                if (fresh.Count == 0) return;
+                foreach (var e in fresh) e.Notified = true;
+                ScheduleBook.Save(book);
+                foreach (var e in fresh) new ScheduleToast(e, OpenJournal).Show();
+            }
+            catch (Exception ex)
+            {
+                _toasts?.Stop();
+                _log.Error("Расписание: уведомление не показано", ex);
+            }
+        }
+
+        private const int ShowMinNoActive = 7;
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
         /// <summary>Открытые модели и их связи — для индикатора на сайте (мост отвечает из своего потока, без Revit API).</summary>
         private StatusReply Status(UIApplication app)

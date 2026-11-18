@@ -28,6 +28,18 @@ namespace RASv2.ClashAnalysis.UI
             public GridLength Time => _time ? new GridLength(72) : new GridLength(0);
             public Visibility TimeVisibility => _time ? Visibility.Visible : Visibility.Collapsed;
 
+            // «🕓» — ближайший запуск по расписанию (18.11.2026): ни у одной строки расписания нет — столбца нет
+            private bool _schedule;
+            public GridLength Schedule => _schedule ? new GridLength(92) : new GridLength(0);
+            public Visibility ScheduleVisibility => _schedule ? Visibility.Visible : Visibility.Collapsed;
+
+            public void ShowSchedule(bool on)
+            {
+                if (on == _schedule) return;
+                _schedule = on;
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(null));
+            }
+
             /// <summary>Ширина таблицы — какие столбцы показывать.</summary>
             public void Fit(double width)
             {
@@ -152,6 +164,21 @@ namespace RASv2.ClashAnalysis.UI
                 Show(NwcRetryVisibility == Visibility.Visible || NwfRetryVisibility == Visibility.Visible || RvtRetryVisibility == Visibility.Visible ||
                      ResaveRetryVisibility == Visibility.Visible);
             public string NwfStatusTip => RunStates.StepTip(_run, "NWF", new List<string>(), false);
+            // ── расписание: ближайший запуск, подсказка словами, «пропущен» — оранжевым ──
+            private string _scheduleText = "", _scheduleTip;
+            private Brush _scheduleBrush;
+            public string ScheduleText => _scheduleText;
+            public string ScheduleTip => _scheduleTip;
+            public Brush ScheduleBrush => _scheduleBrush ?? Normal;
+
+            public void SetSchedule(string text, string tip, Brush brush)
+            {
+                _scheduleText = text ?? "";
+                _scheduleTip = tip;
+                _scheduleBrush = brush;
+                Notify();
+            }
+
             public string RunAt => _run == null ? "" : _run.At.ToString("dd.MM HH:mm");
             public string RunAtTip => _run == null ? null : $"Запускал {_run.By}, {_run.At:dd.MM.yyyy HH:mm}";
             public string TimeText => _estimate;
@@ -246,6 +273,14 @@ namespace RASv2.ClashAnalysis.UI
                 })
                 .ToList();
             RowsList.ItemsSource = _items = _allItems.Where(i => visible.Contains(i.Item)).ToList();
+            try
+            {
+                ShowSchedules(_allItems);
+            }
+            catch (System.Exception ex)
+            {
+                RASv2.Core.Log.Write("ClashAnalysis", "Задачи выгрузки: столбец расписания не заполнен", ex);
+            }
             Dispatcher.BeginInvoke(new System.Action(() => TreeScroll.ScrollToVerticalOffset(offset)), System.Windows.Threading.DispatcherPriority.Loaded);
             LoadStatus(_allItems);
         }

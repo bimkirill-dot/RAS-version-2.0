@@ -32,6 +32,10 @@ namespace RASv2.ClashAnalysis.UI
             /// <summary>«Повторить ошибки» — только эти NWC и NWF; null — всё.</summary>
             public HashSet<string> Only;
             public RowRun Previous;
+            /// <summary>По расписанию — без вопросов и в этом Revit (не фоновом); null — человек рядом.</summary>
+            public Unattended Unattended;
+            /// <summary>Запуск кончился (итог; null — не начат) — следующий в цепочке (расписание, повтор ошибок по частям).</summary>
+            public Action<RunOutcome> Done;
         }
 
         /// <summary>Строка ветки в запуске: её NWC и NWF, когда пошла, когда кончилась (время строки — для «Времени»).</summary>
@@ -249,7 +253,7 @@ namespace RASv2.ClashAnalysis.UI
 
         private void RunOne(RunRequest request)
         {
-            if (ExportBackground.Load())
+            if (ExportBackground.Load() && request.Unattended == null)
             {
                 RunBackground(request);
                 return;
@@ -265,7 +269,7 @@ namespace RASv2.ClashAnalysis.UI
                         {
                             w.SetItems(items, journal);
                             StartLive(request, items);
-                        });
+                        }, request.Unattended);
                     return outcome != null;
                 }) { Owner = this };
                 // окно хода — обычное (не ShowDialog: тот выключает и Revit): выгрузка идёт здесь же, в вызове от Revit (Revit занят);
@@ -284,11 +288,16 @@ namespace RASv2.ClashAnalysis.UI
             catch (Exception ex)
             {
                 RASv2.Core.Log.Write("ClashAnalysis", "Выгрузка: не запустилась — " + title, ex);
-                MessageBox.Show(this, "Выгрузка не запустилась: " + ex.Message + "\nПодробности — в журнале плагина.", Title,
-                    MessageBoxButton.OK, MessageBoxImage.Error);
+                // по расписанию окно ждало бы человека — причина в итог
+                if (request.Unattended != null) request.Unattended.Refused = "не запустилась: " + ex.Message;
+                else
+                    MessageBox.Show(this, "Выгрузка не запустилась: " + ex.Message + "\nПодробности — в журнале плагина.", Title,
+                        MessageBoxButton.OK, MessageBoxImage.Error);
             }
             finally
             {
+                // по расписанию окно хода не ждёт человека
+                if (request.Unattended != null) _runWindow?.Close();
                 _runWindow = null;
             }
             if (outcome != null) Finish(request, outcome);
@@ -296,6 +305,7 @@ namespace RASv2.ClashAnalysis.UI
             _runItems = new List<NwcProgress>();
             // итог — в значки, «Запуск», «Время»
             Refresh();
+            request.Done?.Invoke(outcome);
         }
 
         // ── фоновый запуск (разработчик, 13.11.2026: «поставить задачу на исполнение и при этом пойти создавать дальше задачи») ──
@@ -325,6 +335,7 @@ namespace RASv2.ClashAnalysis.UI
                     // не начато (причина показана) — окно хода не нужно
                     window.Close();
                     _runWindow = null;
+                    request.Done?.Invoke(null);
                     Next();
                     return;
                 }
@@ -343,6 +354,7 @@ namespace RASv2.ClashAnalysis.UI
                 {
                     _runWindow?.Close();
                     _runWindow = null;
+                    request.Done?.Invoke(null);
                     Next();
                     return;
                 }
@@ -420,6 +432,7 @@ namespace RASv2.ClashAnalysis.UI
             _live.Clear();
             _runItems = new List<NwcProgress>();
             Refresh();
+            request.Done?.Invoke(outcome);
             Next();
         }
 
