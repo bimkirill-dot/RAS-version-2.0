@@ -48,6 +48,11 @@ namespace RASv2.BlockMirrorRotation.Revit
         public ElementId TypeId;
         public List<string> References = new List<string>();
         public XYZ Origin, Direction;
+        /// <summary>
+        /// Точка самой размерной линии (Dimension.Curve): у размера аннотации нескольких стержней середины сегментов лежат не на
+        /// видимой линии (19.11.2026, «100 / 200×9» на схеме приямка — трижды вставал не туда); сторона — только по линии.
+        /// </summary>
+        public XYZ LinePoint;
         public int Segments;
         // значения сегментов до отражения, футы — после должны быть те же (порядок цепочки отражение переворачивает)
         public List<double> Values = new List<double>();
@@ -623,6 +628,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             foreach (Reference r in dim.References) d.References.Add(r.ConvertToStableRepresentation(doc));
             d.Origin = Origin(dim);
             d.Direction = (dim.Curve as Line)?.Direction;
+            d.LinePoint = (dim.Curve as Line)?.Origin;
             if (dim.NumberOfSegments == 0)
             {
                 d.Texts.Add(new SegmentText { Override = dim.ValueOverride, Prefix = dim.Prefix, Suffix = dim.Suffix, Above = dim.Above, Below = dim.Below });

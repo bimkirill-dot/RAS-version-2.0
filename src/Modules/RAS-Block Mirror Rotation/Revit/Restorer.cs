@@ -939,7 +939,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Add(view, s.Id, name, why + " — не восстановлен: элементов, к которым он был привязан, почти не осталось");
                 return;
             }
-            var origin = Datums(refs, out var refsTotal) * 2 > refsTotal ? Keep(view, state, s.Origin) : Map(s.Origin);
+            var origin = Datums(refs, out var refsTotal) * 2 > refsTotal ? Keep(view, state, s.LinePoint ?? s.Origin) : Map(s.LinePoint ?? s.Origin);
             var direction = MapVector(s.Direction).Normalize();
             var line = Line.CreateBound(origin - direction, origin + direction);
             var type = _doc.GetElement(s.TypeId) as DimensionType;
@@ -993,13 +993,19 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Debug.Add(head + (s.Origin == null ? "начало не запомнено" : "линия не прямая: " + dim.Curve?.GetType().Name));
                 return;
             }
-            var target = Keep(view, state, s.Origin);
             var origin = Snapshot.Origin(dim);
-            var delta = target - origin;
             var along = line.Direction;
             var normal = view.ViewDirection;
-            var shift = delta - along * delta.DotProduct(along);
-            shift -= normal * shift.DotProduct(normal);
+            XYZ Across(XYZ v)
+            {
+                var r = v - along * v.DotProduct(along);
+                return r - normal * r.DotProduct(normal);
+            }
+            // сторона — по самой размерной линии (LinePoint), не по серединам сегментов
+            var lineTarget = Keep(view, state, s.LinePoint ?? s.Origin);
+            var shift = Across(lineTarget - (s.LinePoint != null ? line.Origin : origin));
+            var target = origin + shift;
+            var bySegments = Across(Keep(view, state, s.Origin) - origin);
             var scale = Math.Max(1, view.Scale);
             var mm = 304.8 / scale;
             // меньше 0,2 мм на листе — на месте
@@ -1015,7 +1021,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             var datums = Datums(dim.References, out var total);
             var outside = Outside(state, s);
             var info = $"сдвиг на прежнюю сторону {shift.GetLength() * mm:0.#} мм листа; ссылок на оси и уровни {datums} из {total}" +
-                       (outside ? "; снаружи чертежа" : "");
+                       (outside ? "; снаружи чертежа" : "") +
+                       ((bySegments - shift).GetLength() * mm > 1 ? $"; по серединам сегментов было бы {bySegments.GetLength() * mm:0.#} мм — середины не на линии" : "");
             // элементы размера доходят до обеих сторон — от линии и там, и там до них 0: как на листе (19.11.2026, лист 7 Фм-1,
             // «Схема армирования приямка в верхней зоне»: цепочка «100 / 200×9» по стержням во всю высоту — «по исходному
             // чертежу должна быть снизу»). Когда хоть с одной стороны элементы не доходят — как прежде, вместе с элементами
@@ -1027,8 +1034,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (across.GetLength() > Eps)
                 {
                     across = across.Normalize();
-                    var reachMirrored = Reach(view, dim, across, origin, out var counted);
-                    var reachKept = Reach(view, dim, across, target, out _);
+                    var reachMirrored = Reach(view, dim, across, line.Origin, out var counted);
+                    var reachKept = Reach(view, dim, across, line.Origin + shift, out _);
                     info += $"; до элементов: отражённый {reachMirrored * mm:0.#} мм, как на листе {reachKept * mm:0.#} мм (понято ссылок {counted} из {total})";
                     both = counted * 2 > total && reachMirrored * mm < 0.5 && reachKept * mm < 0.5;
                 }
@@ -1051,11 +1058,9 @@ namespace RASv2.BlockMirrorRotation.Revit
             // встал ли: не встал — ещё до двух попыток на остаток (журнал 19.11: «сдвиг 36 мм», а цепочка осталась наверху)
             XYZ Rest()
             {
-                var now = Snapshot.Origin(dim);
+                var now = s.LinePoint != null ? (dim.Curve as Line)?.Origin : Snapshot.Origin(dim);
                 if (now == null) return XYZ.Zero;
-                var r = target - now;
-                r -= along * r.DotProduct(along);
-                return r - normal * r.DotProduct(normal);
+                return Across((s.LinePoint != null ? lineTarget : target) - now);
             }
             var tries = 0;
             for (var rest = Rest(); rest.GetLength() * mm > 1 && tries < 2; rest = Rest(), tries++)
@@ -1074,7 +1079,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (outside)
             {
                 _report.DimensionsOutside++;
-                Remember(view, state, Snapshot.Origin(dim) ?? origin + shift, along);
+                Remember(view, state, (dim.Curve as Line)?.Origin ?? origin + shift, along);
             }
             _report.Debug.Add(head + info + (both ? " — элементы с обеих сторон, как на листе" : " — как на листе"));
         }
@@ -1164,11 +1169,12 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// <summary>Размерная линия до отражения — за габаритом модели на виде (поперёк линии); габарита нет — нет.</summary>
         private static bool Outside(ViewState v, DimensionState s)
         {
-            if (v.Model == null || v.Right == null || v.Up == null || s.Direction == null || s.Origin == null) return false;
+            var o = s.LinePoint ?? s.Origin;
+            if (v.Model == null || v.Right == null || v.Up == null || s.Direction == null || o == null) return false;
             // поперёк линии в осях вида
             var ax = -s.Direction.DotProduct(v.Up);
             var ay = s.Direction.DotProduct(v.Right);
-            var c = s.Origin.DotProduct(v.Right) * ax + s.Origin.DotProduct(v.Up) * ay;
+            var c = o.DotProduct(v.Right) * ax + o.DotProduct(v.Up) * ay;
             var lo = double.MaxValue;
             var hi = double.MinValue;
             foreach (var x in new[] { v.Model[0], v.Model[1] })
