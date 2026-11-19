@@ -546,6 +546,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// </summary>
         private void Inside(View view, Viewport vp, string head)
         {
+            // план — на месте (19.11.2026, лист 5: план опалубки уехал на 14 мм из-за метки разреза-узла над ним)
+            if (view is ViewPlan) return;
             if (!(_doc.GetElement(vp.SheetId) is ViewSheet sheet)) return;
             var frame = new FilteredElementCollector(_doc, sheet.Id).OfCategory(BuiltInCategory.OST_TitleBlocks)
                 .WhereElementIsNotElementType().FirstElement()?.get_BoundingBox(sheet);
@@ -1017,16 +1019,42 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Debug.Add(head + info + " — отражён вместе с элементами");
                 return;
             }
-            var pinned = dim.Pinned;
-            if (pinned) dim.Pinned = false;
-            ElementTransformUtils.MoveElement(_doc, dim.Id, shift);
-            if (pinned) dim.Pinned = true;
+            // размер аннотации нескольких стержней («100 / 200×9», 19.11.2026) принадлежит ей — Revit ставит его обратно;
+            // двигать аннотацию (вместе с размером и маркой)
+            var owner = MultiOwner(view, dim);
+            var moving = owner ?? (Element)dim;
+            var pinned = moving.Pinned;
+            if (pinned) moving.Pinned = false;
+            ElementTransformUtils.MoveElement(_doc, moving.Id, shift);
+            if (pinned) moving.Pinned = true;
+            _doc.Regenerate();
+            // встал ли: не встал — ещё до двух попыток на остаток (журнал 19.11: «сдвиг 36 мм», а цепочка осталась наверху)
+            XYZ Rest()
+            {
+                var now = Snapshot.Origin(dim);
+                if (now == null) return XYZ.Zero;
+                var r = target - now;
+                r -= along * r.DotProduct(along);
+                return r - normal * r.DotProduct(normal);
+            }
+            var tries = 0;
+            for (var rest = Rest(); rest.GetLength() * mm > 1 && tries < 2; rest = Rest(), tries++)
+            {
+                if (pinned) moving.Pinned = false;
+                ElementTransformUtils.MoveElement(_doc, moving.Id, rest);
+                if (pinned) moving.Pinned = true;
+                _doc.Regenerate();
+            }
+            if (tries > 0) info += $"; встал не сразу — ещё попыток {tries}";
+            var miss = Rest().GetLength() * mm;
+            info += (owner != null ? "; аннотация нескольких стержней " + RevitCompat.Value(owner.Id) + " — двигается она" : "") +
+                    (miss > 1 ? $"; НЕ ВСТАЛ: до места {miss:0.#} мм листа" : "");
             _report.DimensionsMoved++;
             if (both) _report.DimensionsBoth++;
             if (outside)
             {
                 _report.DimensionsOutside++;
-                Remember(view, state, origin + shift, along);
+                Remember(view, state, Snapshot.Origin(dim) ?? origin + shift, along);
             }
             _report.Debug.Add(head + info + (both ? " — элементы с обеих сторон, как на листе" : " — как на листе"));
         }
@@ -1061,24 +1089,56 @@ namespace RASv2.BlockMirrorRotation.Revit
             var hx = rel.DotProduct(view.RightDirection);
             var hy = rel.DotProduct(view.UpDirection);
             var scale = Math.Max(1, view.Scale);
-            // зазор — 3 мм листа плюс ширина текста марки (по числу знаков, 2,5 мм шрифт)
+            // ширина текста марки — по числу знаков, 2,5 мм шрифт
             var text = tag.TagText ?? "";
             var width = text.Split('\n').Max(l => l.Length) * 0.7 * 2.5;
-            var gap = (3 + width) / 304.8 * scale;
             double move = 0;
             XYZ dir = null;
             var left = _kept.Where(k => k.Key && k.Value < x0).Select(k => k.Value).ToList();
             var right = _kept.Where(k => k.Key && k.Value > x1).Select(k => k.Value).ToList();
             var below = _kept.Where(k => !k.Key && k.Value < y0).Select(k => k.Value).ToList();
             var above = _kept.Where(k => !k.Key && k.Value > y1).Select(k => k.Value).ToList();
-            if (hx < x0 && left.Count > 0 && hx > left.Min() - gap) { move = left.Min() - gap - hx; dir = view.RightDirection; }
-            else if (hx > x1 && right.Count > 0 && hx < right.Max() + gap) { move = right.Max() + gap - hx; dir = view.RightDirection; }
-            else if (hy < y0 && below.Count > 0 && hy > below.Min() - gap) { move = below.Min() - gap - hy; dir = view.UpDirection; }
-            else if (hy > y1 && above.Count > 0 && hy < above.Max() + gap) { move = above.Max() + gap - hy; dir = view.UpDirection; }
-            if (dir == null) return;
+            // 19.11.2026, лист 7 Фм-1: марка «1» снизу плана ушла за цепочку по осям — в кружки осей, выноска через «4900».
+            // Теперь: марка не ложится на полосу размеров — не трогать; ложится — сначала между чертежом и размерами, если там
+            // хватает места, и только иначе — за размеры. Полоса размеров — их линии плюс текст (4 мм листа к чертежу) и 1 мм
+            var mmFt = scale / 304.8;
+            var lines = Math.Max(1, text.Split('\n').Length);
+            var half = (lines * 3.5 / 2 + 1) * mmFt;
+            var tw = (width / 2 + 1) * mmFt;
+            string how = null;
+            // сторона: координата головы, край чертежа, линии размеров, «наружу» (+1 / −1), половина марки поперёк
+            bool Side(double h, double edge, List<double> dims, int outward, double size, XYZ axis)
+            {
+                if (dims.Count == 0 || (h - edge) * outward <= 0) return false;
+                // полоса размеров: от ближней линии минус текст до дальней плюс 1 мм
+                var near = outward > 0 ? dims.Min() : dims.Max();
+                var far = outward > 0 ? dims.Max() : dims.Min();
+                var bandIn = near - outward * (4 + 1) * mmFt;
+                var bandOut = far + outward * 1 * mmFt;
+                var headIn = h - outward * size;
+                var headOut = h + outward * size;
+                // не пересекается с полосой — на месте
+                if ((headIn - bandOut) * outward > 0 || (bandIn - headOut) * outward > 0) return false;
+                var room = (bandIn - edge) * outward;
+                if (room >= 2 * size + 2 * mmFt)
+                {
+                    move = (edge + bandIn) / 2 - h;
+                    how = "между чертежом и размерами";
+                }
+                else
+                {
+                    move = far + outward * (3 * mmFt + size) - h;
+                    how = "за размеры снаружи чертежа";
+                }
+                dir = axis;
+                return true;
+            }
+            if (!Side(hx, x0, left, -1, tw, view.RightDirection) && !Side(hx, x1, right, 1, tw, view.RightDirection) &&
+                !Side(hy, y0, below, -1, half, view.UpDirection)) Side(hy, y1, above, 1, half, view.UpDirection);
+            if (dir == null || Math.Abs(move) < 0.2 * mmFt) return;
             tag.TagHeadPosition += dir * move;
             _report.TagsMoved++;
-            _report.Debug.Add($"марка | {view.Name} | {RevitCompat.Value(s.Id)} | «{text.Replace("\n", " ")}» | за размеры снаружи чертежа на {Math.Abs(move) * 304.8 / scale:0.#} мм листа");
+            _report.Debug.Add($"марка | {view.Name} | {RevitCompat.Value(s.Id)} | «{text.Replace("\n", " ")}» | {how} — на {Math.Abs(move) * 304.8 / scale:0.#} мм листа");
         }
 
         /// <summary>Размерная линия до отражения — за габаритом модели на виде (поперёк линии); габарита нет — нет.</summary>
@@ -1119,6 +1179,20 @@ namespace RASv2.BlockMirrorRotation.Revit
                 worst = Math.Max(worst, d);
             }
             return worst;
+        }
+
+        /// <summary>Аннотация нескольких стержней, которой принадлежит размер; нет — null.</summary>
+        private MultiReferenceAnnotation MultiOwner(View view, Dimension dim)
+        {
+            try
+            {
+                return new FilteredElementCollector(_doc, view.Id).OfClass(typeof(MultiReferenceAnnotation)).Cast<MultiReferenceAnnotation>()
+                    .FirstOrDefault(m => m.DimensionId == dim.Id);
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                return null;
+            }
         }
 
         /// <summary>Сколько ссылок — на оси и уровни; total — всего ссылок.</summary>
@@ -1314,6 +1388,19 @@ namespace RASv2.BlockMirrorRotation.Revit
             // допуск — 1 мм на листе
             var tolerance = 0.001 * state.Scale / 0.3048;
             var off = center.DistanceTo(expected);
+            // элементы узлов и типовые аннотации, которые снаружи чертежа (до или после), — в разбор: как устроены метки
+            // разрезов, сделанные семействами (19.11.2026, лист 5 — разрезы 1-1 и 2-2 опалубочного чертежа)
+            if (e is FamilyInstance fi && state.Model != null && state.Anchor != null && state.Right != null &&
+                (fi.Category?.Id.Equals(new ElementId(BuiltInCategory.OST_DetailComponents)) == true ||
+                 fi.Category?.Id.Equals(new ElementId(BuiltInCategory.OST_GenericAnnotation)) == true))
+            {
+                var before = SideBefore(state, s.Center);
+                var after = SideAfter(view, state, center);
+                if (before >= 0 || after >= 0)
+                    _report.Debug.Add($"узел | {view.Name} | {RevitCompat.Value(fi.Id)} | {fi.Symbol?.FamilyName}: {fi.Symbol?.Name} | " +
+                                      $"{(fi.Location is LocationCurve ? "линия" : fi.Location is LocationPoint ? "точка" : "без места")} | " +
+                                      $"отражён {fi.Mirrored} | сторона до {before}, после {after} (0 слева, 1 справа, 2 снизу, 3 сверху, −1 в чертеже)");
+            }
             if (off > tolerance)
                 _report.Add(view, s.Id, s.What, "не на месте: сдвиг " + (off * 0.3048 * 1000 / state.Scale).ToString("0.#", CultureInfo.GetCultureInfo("ru-RU")) +
                                                  " мм на листе — плагин такое пока не чинит");
