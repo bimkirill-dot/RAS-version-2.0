@@ -63,6 +63,13 @@ namespace RASv2.BlockMirrorRotation.Revit
     {
         public ElementId Id;
         public XYZ Coord, Base;
+        /// <summary>
+        /// Текст «на полке» (низ касается линии детализации или весь подчёркнут, выносок Revit нет): середина рамки, «вверх»
+        /// текста и половина высоты — после отражения его низ ставится туда, куда Revit отразил прежний низ (19.11.2026).
+        /// </summary>
+        public bool Shelf;
+        public XYZ Center, Up;
+        public double Half;
         public List<XYZ> Ends = new List<XYZ>();
         public List<XYZ> Elbows = new List<XYZ>();
     }
@@ -257,6 +264,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
 
+            List<Curve> lines = null;
             foreach (var e in new FilteredElementCollector(doc, view.Id).WhereElementIsNotElementType())
             {
                 if (e.OwnerViewId != view.Id) continue;
@@ -277,7 +285,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                             v.Dimensions.Add(DimensionOf(doc, dim));
                             break;
                         case TextNote text:
-                            v.Texts.Add(TextOf(text));
+                            v.Texts.Add(TextOf(text, view, LinesOf(doc, view, ref lines)));
                             break;
                         default:
                             if (e.Category == null || e is Dimension) break;
@@ -629,7 +637,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             return d;
         }
 
-        private static TextState TextOf(TextNote text)
+        private static TextState TextOf(TextNote text, View view, List<Curve> lines)
         {
             var t = new TextState { Id = text.Id, Coord = text.Coord, Base = text.BaseDirection };
             foreach (var leader in text.GetLeaders())
@@ -637,7 +645,64 @@ namespace RASv2.BlockMirrorRotation.Revit
                 t.Ends.Add(leader.End);
                 t.Elbows.Add(Try(() => leader.Elbow));
             }
+            if (t.Ends.Count == 0) Shelf(text, view, lines, t);
             return t;
+        }
+
+        /// <summary>Линии детализации вида — один раз на вид.</summary>
+        private static List<Curve> LinesOf(Document doc, View view, ref List<Curve> lines)
+        {
+            if (lines != null) return lines;
+            lines = new List<Curve>();
+            foreach (var c in new FilteredElementCollector(doc, view.Id).OfClass(typeof(CurveElement)).OfType<DetailCurve>())
+                if (c.OwnerViewId == view.Id && c.GeometryCurve != null && c.GeometryCurve.IsBound) lines.Add(c.GeometryCurve);
+            return lines;
+        }
+
+        /// <summary>
+        /// Текст на полке (лист 7 Фм-1, 19.11.2026: «1» над полкой с наклонной линией к стержню — после отражения текст ушёл от
+        /// полки на две высоты): низ рамки касается линии детализации (±1,5 мм листа) или текст весь подчёркнут.
+        /// </summary>
+        private static void Shelf(TextNote text, View view, List<Curve> lines, TextState t)
+        {
+            var box = text.get_BoundingBox(view);
+            if (box == null) return;
+            var up = text.UpDirection;
+            var along = text.BaseDirection;
+            var c = (box.Min + box.Max) / 2;
+            double hh = 0, hw = 0;
+            for (var k = 0; k < 8; k++)
+            {
+                var p = new XYZ((k & 1) == 0 ? box.Min.X : box.Max.X, (k & 2) == 0 ? box.Min.Y : box.Max.Y, (k & 4) == 0 ? box.Min.Z : box.Max.Z);
+                hh = Math.Max(hh, Math.Abs((p - c).DotProduct(up)));
+                hw = Math.Max(hw, Math.Abs((p - c).DotProduct(along)));
+            }
+            if (hh <= 0) return;
+            var tol = 1.5 * Math.Max(1, view.Scale) / 304.8;
+            var shelf = false;
+            try
+            {
+                shelf = text.GetFormattedText().GetUnderlineStatus() == FormatStatus.All;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                // форматирование не прочитать — только по линиям
+            }
+            if (!shelf && lines != null)
+                foreach (var curve in lines)
+                {
+                    for (var i = 0; i <= 10 && !shelf; i++)
+                    {
+                        var p = curve.Evaluate(i / 10.0, true) - c;
+                        shelf = Math.Abs(p.DotProduct(up) + hh) < tol && Math.Abs(p.DotProduct(along)) < hw + tol;
+                    }
+                    if (shelf) break;
+                }
+            if (!shelf) return;
+            t.Shelf = true;
+            t.Center = c;
+            t.Up = up;
+            t.Half = hh;
         }
 
         private static OtherState OtherOf(Element e, View view)

@@ -673,7 +673,27 @@ namespace RASv2.BlockMirrorRotation.Revit
                     leaders[i].End = Map(s.Ends[i]);
                     if (s.Elbows[i] != null) leaders[i].Elbow = Map(s.Elbows[i]);
                 }
+            if (s.Shelf) Shelf(view, text, s);
             _report.Texts++;
+        }
+
+        /// <summary>
+        /// Текст на полке — низом туда, куда Revit отразил прежний низ (там теперь полка и её линия; 19.11.2026, лист 7 Фм-1: «1»
+        /// уходил от полки на две высоты текста — его ставили по верхнему углу).
+        /// </summary>
+        private void Shelf(View view, TextNote text, TextState s)
+        {
+            _doc.Regenerate();
+            var box = text.get_BoundingBox(view);
+            if (box == null) return;
+            var up = text.UpDirection;
+            var bottom = (box.Min + box.Max) / 2 - up * s.Half;
+            var target = Map(s.Center - s.Up * s.Half);
+            var d = (target - bottom).DotProduct(up);
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            _report.Debug.Add($"текст | {view.Name} | {RevitCompat.Value(s.Id)} | «{(text.Text ?? "").Trim()}» | на полке — низом к полке, сдвиг {d * mm:0.#} мм листа");
+            if (Math.Abs(d) * mm < 0.2) return;
+            ElementTransformUtils.MoveElement(_doc, text.Id, up * d);
         }
 
         // ── высотные отметки: заново ──
@@ -1396,6 +1416,11 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 var before = SideBefore(state, s.Center);
                 var after = SideAfter(view, state, center);
+                // метки разрезов-семейств и подобное плагин не правит (разработчик, 19.11.2026: «пусть такие моменты правят сами
+                // специалисты») — перешли на другую сторону чертежа: строкой итога, чтобы было видно, где посмотреть
+                if (before >= 0 && after >= 0 && before != after)
+                    _report.Add(view, fi.Id, $"{fi.Category?.Name} «{fi.Symbol?.FamilyName}»",
+                        "снаружи чертежа, после отражения — с другой стороны; плагин такие не правит — проверьте");
                 if (before >= 0 || after >= 0)
                     _report.Debug.Add($"узел | {view.Name} | {RevitCompat.Value(fi.Id)} | {fi.Symbol?.FamilyName}: {fi.Symbol?.Name} | " +
                                       $"{(fi.Location is LocationCurve ? "линия" : fi.Location is LocationPoint ? "точка" : "без места")} | " +
