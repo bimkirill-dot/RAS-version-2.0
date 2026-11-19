@@ -25,7 +25,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                    DimensionsChanged, DimensionsRebuilt, Texts, Others, Renamed;
         // что Revit сделал сам при отражении: удалил, оставил с предупреждением (на видах листов), не на видах листов
         public int RevitDeleted, RevitKept, RevitElsewhere;
-        public int TagsMoved, Labels, Sections, SectionMarks;
+        public int TagsMoved, Labels, Sections, SectionMarks, ViewportsInside, DimensionsBoth;
         public List<ReportRow> Rows = new List<ReportRow>();
         public List<string> Notes = new List<string>();
         /// <summary>Разбор по каждому размеру и отметке — отдельным файлом рядом с журналом (13.11.2026: «ничего не изменилось»).</summary>
@@ -189,10 +189,14 @@ namespace RASv2.BlockMirrorRotation.Revit
         private void Sections(Snapshot snapshot)
         {
             if (snapshot.SectionEnds.Count == 0) return;
-            var sections = new Dictionary<string, ViewSection>();
-            foreach (var id in snapshot.SectionEnds.Keys)
-                if (_doc.GetElement(id) is ViewSection vs && !sections.ContainsKey(vs.Name)) sections[vs.Name] = vs;
-            var done = new HashSet<ElementId>();
+            // все разрезы модели по имени — чтобы в разборе было видно, почему значок на плане не поправлен
+            var all = new Dictionary<string, ViewSection>();
+            foreach (var vs in new FilteredElementCollector(_doc).OfClass(typeof(ViewSection)).Cast<ViewSection>())
+                if (!vs.IsTemplate && !all.ContainsKey(vs.Name)) all[vs.Name] = vs;
+            // разрез → планы, где виден его значок (19.11.2026: разрез 2-2 на листах 5 и 7 — конец линии по оформлению всех планов)
+            var where = new Dictionary<ElementId, List<KeyValuePair<ViewPlan, ViewState>>>();
+            var viewerOf = new Dictionary<ElementId, Element>();
+            var order = new List<ViewSection>();
             var errors = new List<string>();
             try
             {
@@ -210,11 +214,32 @@ namespace RASv2.BlockMirrorRotation.Revit
                         foreach (var viewer in viewers)
                         {
                             var name = viewer.get_Parameter(BuiltInParameter.VIEW_NAME)?.AsString() ?? viewer.Name;
-                            if (name == null || !sections.TryGetValue(name, out var section) || done.Contains(section.Id)) continue;
-                            done.Add(section.Id);
-                            One(plan, viewer.Id, "значок разреза «" + name + "»", () => Unmirror(plan, viewer, section));
-                            One(plan, viewer.Id, "линия разреза «" + name + "»", () => Section(plan, state, section, snapshot.SectionEnds[section.Id]));
+                            if (name == null || !all.TryGetValue(name, out var section))
+                            {
+                                _report.Debug.Add($"значок вида | {name ?? "—"} | на плане «{plan.Name}» | {RevitCompat.Value(viewer.Id)} | вид с таким именем не найден (ссылка на другой вид?) — не тронут");
+                                continue;
+                            }
+                            if (!snapshot.SectionEnds.ContainsKey(section.Id))
+                            {
+                                _report.Debug.Add($"значок вида | {name} | на плане «{plan.Name}» | тип вида {section.ViewType}, взгляд {P(section.ViewDirection)} — не линия разреза, не тронут");
+                                continue;
+                            }
+                            if (!where.TryGetValue(section.Id, out var list))
+                            {
+                                where[section.Id] = list = new List<KeyValuePair<ViewPlan, ViewState>>();
+                                viewerOf[section.Id] = viewer;
+                                order.Add(section);
+                            }
+                            list.Add(new KeyValuePair<ViewPlan, ViewState>(plan, state));
                         }
+                    }
+                    foreach (var section in order)
+                    {
+                        var plans = where[section.Id];
+                        var viewer = viewerOf[section.Id];
+                        var name = section.Name;
+                        One(plans[0].Key, viewer.Id, "значок разреза «" + name + "»", () => Unmirror(plans[0].Key, viewer, section));
+                        One(plans[0].Key, viewer.Id, "линия разреза «" + name + "»", () => Section(plans, section, snapshot.SectionEnds[section.Id]));
                     }
                     t.Commit();
                 }
@@ -247,12 +272,16 @@ namespace RASv2.BlockMirrorRotation.Revit
             var dir = section.ViewDirection;
             var right = section.RightDirection;
             var mid = (ends[0] + ends[1]) / 2;
+            // закреплённый значок (19.11.2026, лист 6 Фм-1: 4 из 5 «pinned») — открепить, отразить, закрепить снова
+            var pinned = viewer.Pinned;
             using (var st = new SubTransaction(_doc))
             {
                 st.Start();
                 try
                 {
+                    if (pinned) viewer.Pinned = false;
                     ElementTransformUtils.MirrorElements(_doc, ids, Plane.CreateByNormalAndOrigin(u.Normalize(), mid), false);
+                    if (pinned && _doc.GetElement(viewer.Id) is Element again) again.Pinned = true;
                     _doc.Regenerate();
                     var after = Snapshot.SectionEndsOf(section);
                     var same = section.ViewDirection.IsAlmostEqualTo(dir) && section.RightDirection.IsAlmostEqualTo(right) &&
@@ -265,7 +294,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     }
                     st.Commit();
                     _report.SectionMarks++;
-                    _report.Debug.Add(head + "значок отражён обратно, разрез тот же");
+                    _report.Debug.Add(head + "значок отражён обратно, разрез тот же" + (pinned ? " (был закреплён — закреплён снова)" : ""));
                 }
                 catch (Autodesk.Revit.Exceptions.ApplicationException ex)
                 {
@@ -275,27 +304,63 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
         }
 
-        private void Section(ViewPlan plan, ViewState state, ViewSection section, XYZ[] before)
+        private void Section(List<KeyValuePair<ViewPlan, ViewState>> plans, ViewSection section, XYZ[] before)
         {
             var box = section.CropBox;
             var ends = Snapshot.SectionEndsOf(section);
             var right = section.RightDirection.CrossProduct(section.UpDirection).DotProduct(section.ViewDirection) > 0;
-            var head = $"разрез | {section.Name} | на плане «{plan.Name}» | тройка {(right ? "правая" : "ЛЕВАЯ")} | ";
-            var old = new HashSet<int>(before.Select(p => SideBefore(state, p)).Where(x => x >= 0));
-            var mmFt = Math.Max(1, plan.Scale) / 304.8;
             var changed = false;
             for (var i = 0; i < 2; i++)
+            {
+                var u = ends[i] - ends[1 - i];
+                u = new XYZ(u.X, u.Y, 0);
+                if (u.GetLength() < Eps) continue;
+                u = u.Normalize();
+                // по всем планам с этим разрезом — самое дальнее оформление
+                double? target = null;
+                string why = null;
+                foreach (var pair in plans)
+                {
+                    var t = Target(pair.Key, pair.Value, section.Name, before, ends, i, u, right);
+                    if (t != null && (target == null || t.Value > target.Value))
+                    {
+                        target = t;
+                        why = pair.Key.Name;
+                    }
+                }
+                if (target == null) continue;
+                var delta = target.Value - ends[i].DotProduct(u);
+                var bx = box.Transform.BasisX;
+                var horizontal = Math.Sqrt(bx.X * bx.X + bx.Y * bx.Y);
+                var mmFt = Math.Max(1, plans[0].Key.Scale) / 304.8;
+                if (horizontal < 0.5 || Math.Abs(delta) < 1 * mmFt) continue;
+                var d = delta / horizontal;
+                if (i == 1) box.Max = new XYZ(box.Max.X + d, box.Max.Y, box.Max.Z);
+                else box.Min = new XYZ(box.Min.X - d, box.Min.Y, box.Min.Z);
+                changed = true;
+                _report.Debug.Add($"разрез | {section.Name} | конец {i}: к краю оформления плана «{why}» (планов с разрезом {plans.Count}), {(delta < 0 ? "короче" : "длиннее")} на {Math.Abs(delta) / mmFt:0.#} мм листа");
+            }
+            if (!changed || box.Max.X - box.Min.X < Eps) return;
+            section.CropBox = box;
+            _report.Sections++;
+        }
+
+        /// <summary>
+        /// Куда поставить конец i линии разреза на этом плане (вдоль u, в координатах модели): null — конец в чертеже или на той
+        /// же стороне чертежа, что до отражения (не трогать); иначе — край оформления этой стороны в полосе вдоль линии плюс 6 мм.
+        /// </summary>
+        private double? Target(ViewPlan plan, ViewState state, string name, XYZ[] before, XYZ[] ends, int i, XYZ u, bool right)
+        {
+            var head = $"разрез | {name} | на плане «{plan.Name}» | тройка {(right ? "правая" : "ЛЕВАЯ")} | ";
+            var old = new HashSet<int>(before.Select(p => SideBefore(state, p)).Where(x => x >= 0));
+            var mmFt = Math.Max(1, plan.Scale) / 304.8;
             {
                 var side = SideAfter(plan, state, ends[i]);
                 if (side < 0 || old.Contains(side))
                 {
                     _report.Debug.Add(head + $"конец {i}: {(side < 0 ? "в чертеже" : "на той же стороне, что до отражения")}");
-                    continue;
+                    return null;
                 }
-                var u = ends[i] - ends[1 - i];
-                u = new XYZ(u.X, u.Y, 0);
-                if (u.GetLength() < Eps) continue;
-                u = u.Normalize();
                 var across = new XYZ(-u.Y, u.X, 0);
                 var c = ends[i].DotProduct(across);
                 var band = 30 * mmFt;
@@ -325,19 +390,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                     outer = Math.Max(outer, s1 + (e is Grid ? 0 : 4 * mmFt));
                 }
                 var target = outer + 6 * mmFt;
-                var delta = target - ends[i].DotProduct(u);
-                var bx = box.Transform.BasisX;
-                var horizontal = Math.Sqrt(bx.X * bx.X + bx.Y * bx.Y);
-                if (horizontal < 0.5 || Math.Abs(delta) < 1 * mmFt) continue;
-                var d = delta / horizontal;
-                if (i == 1) box.Max = new XYZ(box.Max.X + d, box.Max.Y, box.Max.Z);
-                else box.Min = new XYZ(box.Min.X - d, box.Min.Y, box.Min.Z);
-                changed = true;
-                _report.Debug.Add(head + $"конец {i}: вышел за чертёж на новую сторону — к краю оформления, {(delta < 0 ? "короче" : "длиннее")} на {Math.Abs(delta) / mmFt:0.#} мм листа");
+                _report.Debug.Add(head + $"конец {i}: вышел за чертёж на новую сторону — край оформления в {(target - ends[i].DotProduct(u)) / mmFt:0.#} мм листа от конца");
+                return target;
             }
-            if (!changed || box.Max.X - box.Min.X < Eps) return;
-            section.CropBox = box;
-            _report.Sections++;
         }
 
         /// <summary>Точки элемента оформления на плане: размер — концы сегментов и текст, марка — голова, остальное — габарит.</summary>
@@ -475,9 +530,42 @@ namespace RASv2.BlockMirrorRotation.Revit
             var right = view.RightDirection.CrossProduct(view.UpDirection).DotProduct(view.ViewDirection) > 0;
             _report.Debug.Add(head + $"тройка вида {(right ? "правая" : "ЛЕВАЯ")}; якорь {P(s.Anchor)} → {P(Map(s.Anchor))}; на листе было {P(s.AnchorOnSheet)}, стало {P(now)}; сдвиг {shift.GetLength() * 304.8:0.#} мм");
             // меньше 0,1 мм — на месте
-            if (shift.GetLength() < 0.1 / 304.8) return;
-            vp.SetBoxCenter(vp.GetBoxCenter() + shift);
-            if (!again) _report.Viewports++;
+            if (shift.GetLength() >= 0.1 / 304.8)
+            {
+                vp.SetBoxCenter(vp.GetBoxCenter() + shift);
+                if (!again) _report.Viewports++;
+            }
+            // во второй проверке оформление уже на месте — вид целиком на листе
+            if (again) Inside(view, vp, head);
+        }
+
+        /// <summary>
+        /// Вид с оформлением не выходит за лист (19.11.2026, лист 6 Фм-1: сечения 1-1 и 2-2 стоят по середине модели, а отметка
+        /// «-4,300» после отражения — с другой стороны и ушла за край листа): край видового экрана — не ближе 5 мм к краю
+        /// основной надписи (рамки листа); вышел — сдвинуть внутрь, сколько нужно. Вид больше листа — не трогать.
+        /// </summary>
+        private void Inside(View view, Viewport vp, string head)
+        {
+            if (!(_doc.GetElement(vp.SheetId) is ViewSheet sheet)) return;
+            var frame = new FilteredElementCollector(_doc, sheet.Id).OfCategory(BuiltInCategory.OST_TitleBlocks)
+                .WhereElementIsNotElementType().FirstElement()?.get_BoundingBox(sheet);
+            if (frame == null) return;
+            var box = vp.GetBoxOutline();
+            if (box == null) return;
+            var gap = 5 / 304.8;
+            double x0 = frame.Min.X + gap, x1 = frame.Max.X - gap, y0 = frame.Min.Y + gap, y1 = frame.Max.Y - gap;
+            double dx = 0, dy = 0;
+            var lo = box.MinimumPoint;
+            var hi = box.MaximumPoint;
+            if (hi.X - lo.X > x1 - x0 || hi.Y - lo.Y > y1 - y0) return;
+            if (hi.X > x1) dx = x1 - hi.X;
+            else if (lo.X < x0) dx = x0 - lo.X;
+            if (hi.Y > y1) dy = y1 - hi.Y;
+            else if (lo.Y < y0) dy = y0 - lo.Y;
+            if (Math.Abs(dx) < 0.1 / 304.8 && Math.Abs(dy) < 0.1 / 304.8) return;
+            vp.SetBoxCenter(vp.GetBoxCenter() + new XYZ(dx, dy, 0));
+            _report.ViewportsInside++;
+            _report.Debug.Add(head + $"выходил за лист — сдвинут внутрь на {dx * 304.8:0.#} / {dy * 304.8:0.#} мм (вправо / вверх)");
         }
 
         // ── оси и уровни ──
@@ -906,7 +994,24 @@ namespace RASv2.BlockMirrorRotation.Revit
             var outside = Outside(state, s);
             var info = $"сдвиг на прежнюю сторону {shift.GetLength() * mm:0.#} мм листа; ссылок на оси и уровни {datums} из {total}" +
                        (outside ? "; снаружи чертежа" : "");
+            // элементы размера доходят до обеих сторон — от линии и там, и там до них 0: как на листе (19.11.2026, лист 7 Фм-1,
+            // «Схема армирования приямка в верхней зоне»: цепочка «100 / 200×9» по стержням во всю высоту — «по исходному
+            // чертежу должна быть снизу»). Когда хоть с одной стороны элементы не доходят — как прежде, вместе с элементами
+            // («600», «2700», «16000» на листе 6: отражённый 0–10 мм, как на листе 7–170 мм)
+            var both = false;
             if (datums * 2 <= total)
+            {
+                var across = view.ViewDirection.CrossProduct(along);
+                if (across.GetLength() > Eps)
+                {
+                    across = across.Normalize();
+                    var reachMirrored = Reach(view, dim, across, origin, out var counted);
+                    var reachKept = Reach(view, dim, across, target, out _);
+                    info += $"; до элементов: отражённый {reachMirrored * mm:0.#} мм, как на листе {reachKept * mm:0.#} мм (понято ссылок {counted} из {total})";
+                    both = counted * 2 > total && reachMirrored * mm < 0.5 && reachKept * mm < 0.5;
+                }
+            }
+            if (datums * 2 <= total && !both)
             {
                 _report.DimensionsMirrored++;
                 _report.Debug.Add(head + info + " — отражён вместе с элементами");
@@ -917,12 +1022,13 @@ namespace RASv2.BlockMirrorRotation.Revit
             ElementTransformUtils.MoveElement(_doc, dim.Id, shift);
             if (pinned) dim.Pinned = true;
             _report.DimensionsMoved++;
+            if (both) _report.DimensionsBoth++;
             if (outside)
             {
                 _report.DimensionsOutside++;
                 Remember(view, state, origin + shift, along);
             }
-            _report.Debug.Add(head + info + " — как на листе");
+            _report.Debug.Add(head + info + (both ? " — элементы с обеих сторон, как на листе" : " — как на листе"));
         }
 
         // линии размеров снаружи чертежа, оставленных как на листе, — у текущего вида: вертикальные (x) и горизонтальные (y)
@@ -999,14 +1105,16 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Насколько размерная линия в точке at далека от размеряемых элементов поперёк линии (across): наибольшее из расстояний
         /// от линии до элемента — длина самой длинной выносной линии без отступа. Элемент не найден — не учитывается.
         /// </summary>
-        private double Reach(View view, Dimension dim, XYZ across, XYZ at)
+        private double Reach(View view, Dimension dim, XYZ across, XYZ at, out int counted)
         {
             var c = at.DotProduct(across);
             var worst = 0.0;
+            counted = 0;
             foreach (Reference r in dim.References)
             {
                 var span = Span(view, r, across);
                 if (span == null) continue;
+                counted++;
                 var d = c < span[0] ? span[0] - c : c > span[1] ? c - span[1] : 0;
                 worst = Math.Max(worst, d);
             }

@@ -161,7 +161,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             s.ModelPoints = ModelPointsOf(doc);
             foreach (var section in new FilteredElementCollector(doc).OfClass(typeof(ViewSection)).Cast<ViewSection>())
             {
-                if (section.IsTemplate || section.ViewType != ViewType.Section || !section.CropBoxActive) continue;
+                if (section.IsTemplate || !IsSectionLine(section)) continue;
                 try
                 {
                     s.SectionEnds[section.Id] = SectionEndsOf(section);
@@ -502,6 +502,14 @@ namespace RASv2.BlockMirrorRotation.Revit
             t1 = Math.Min(t1, tb);
             return t0 <= t1;
         }
+
+        /// <summary>
+        /// Вид, который на плане — линия разреза: разрез или узел, смотрящий вбок (19.11.2026: разрезы 1-1 и 2-2 опалубочного
+        /// чертежа Фм-1 на листах 5 и 7 не поправлялись — вероятно, узлы); узел с плана смотрит вниз — это рамка, не линия.
+        /// Обрезка не важна: длину линии задаёт рамка в любом случае.
+        /// </summary>
+        public static bool IsSectionLine(ViewSection section) =>
+            (section.ViewType == ViewType.Section || section.ViewType == ViewType.Detail) && Math.Abs(section.ViewDirection.Z) < 0.5;
 
         /// <summary>Концы линии разреза на плане: начало и конец рамки обрезки разреза вдоль его «вправо».</summary>
         public static XYZ[] SectionEndsOf(ViewSection section)
