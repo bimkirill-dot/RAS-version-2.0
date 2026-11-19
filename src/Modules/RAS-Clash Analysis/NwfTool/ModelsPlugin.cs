@@ -12,7 +12,8 @@ namespace RASv2.ClashAnalysis.NwfBuild
 {
     /// <summary>
     /// Работает внутри Navisworks, запущенного программой (AddPluginAssembly — эта же программа): какие NWC в открытой NWF — по
-    /// строке в файл (параметр). Automation API этого не умеет. Во вкладке надстроек не показывается.
+    /// строке в файл (параметр); «remove» и путь — убрать эту модель из NWF (итог — «ok» или «нет»). Automation API этого не умеет.
+    /// Во вкладке надстроек не показывается.
     /// </summary>
     [Plugin("RasNwfModels", "RASV", DisplayName = "RAS v. 2.0 — модели NWF")]
     [AddInPlugin(AddInLocation.None)]
@@ -21,6 +22,15 @@ namespace RASv2.ClashAnalysis.NwfBuild
         public override int Execute(params string[] parameters)
         {
             var doc = NwApp.ActiveDocument;
+            if (parameters.Length > 2 && parameters[1] == "remove")
+            {
+                var index = -1;
+                for (var i = 0; i < doc.Models.Count; i++)
+                    if (string.Equals(doc.Models[i].FileName ?? "", parameters[2], StringComparison.OrdinalIgnoreCase)) index = i;
+                var removed = index >= 0 && doc.TryRemoveFile(index);
+                File.WriteAllText(parameters[0], removed ? "ok" : "нет", new UTF8Encoding(false));
+                return 0;
+            }
             File.WriteAllLines(parameters[0], doc.Models.Select(m => m.FileName ?? "").ToArray(), new UTF8Encoding(false));
             return 0;
         }

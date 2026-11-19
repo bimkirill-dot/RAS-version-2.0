@@ -183,7 +183,7 @@ namespace RASv2.ClashAnalysis.Logic
 
         /// <summary>
         /// Постоянная NWF: что добавить. inside — NWC, которые уже в NWF; wanted — NWC строки (есть на диске). append — нет в NWF;
-        /// elsewhere — в NWF NWC с тем же именем из другой папки (не добавляется: была бы вторая такая же модель); extra — в NWF есть,
+        /// elsewhere — в NWF NWC с тем же именем из другой папки (прежняя убирается, эта добавляется — 19.11.2026); extra — в NWF есть,
         /// а у строки нет (не убирается: в ней — результаты проверок; руками).
         /// </summary>
         public static void Diff(IEnumerable<string> inside, IEnumerable<string> wanted, out List<string> append, out List<string> elsewhere,

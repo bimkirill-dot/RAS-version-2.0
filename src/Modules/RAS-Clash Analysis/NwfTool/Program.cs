@@ -143,11 +143,31 @@ namespace RASv2.ClashAnalysis.NwfBuild
                     Say("   в NWF моделей: " + inside.Count);
                     foreach (var m in inside) Say("     · " + m);
                     NwfTool.Diff(inside, present, out var append, out var elsewhere, out var extra);
+                    // NWC с тем же именем — в NWF из другой папки: убрать прежнюю, добавить по пути строки (разработчик, 19.11.2026:
+                    // путь NWC сменился — NWF брала NWC из старой папки, результаты были неверные)
+                    var replaced = 0;
                     foreach (var n in elsewhere)
                     {
-                        Say("   NWC с тем же именем — в NWF из другой папки, не добавлена: " + n);
-                        notes.Add("в NWF «" + Path.GetFileName(n) + "» из другой папки");
+                        var old = inside.First(h => string.Equals(Path.GetFileName(h), Path.GetFileName(n), StringComparison.OrdinalIgnoreCase));
+                        Console.WriteLine(NwfTool.StepLine(i, "Заменить " + Path.GetFileName(n)));
+                        c.Restart();
+                        var result = Path.Combine(Path.GetTempPath(), "ras-nwf-remove-" + Guid.NewGuid().ToString("N") + ".txt");
+                        try
+                        {
+                            app.ExecuteAddInPlugin(NwfTool.ModelsPlugin, result, "remove", old);
+                            if ((File.Exists(result) ? File.ReadAllText(result, Encoding.UTF8).Trim() : "") != "ok")
+                                throw new ToolError("в NWF «" + Path.GetFileName(n) + "» — из другой папки («" + old + "»), а убрать её не вышло; " +
+                                                    "уберите её в Navisworks руками и повторите");
+                        }
+                        finally
+                        {
+                            if (File.Exists(result)) File.Delete(result);
+                        }
+                        app.AppendFile(n);
+                        replaced++;
+                        Say("   заменена: " + old + " → " + n + " — " + Sec(c));
                     }
+                    if (replaced > 0) notes.Add("заменено NWC (сменилась папка): " + replaced);
                     foreach (var n in extra)
                     {
                         Say("   в NWF есть модель, которой нет у строки (не убирается — уберите в Navisworks руками): " + n);
