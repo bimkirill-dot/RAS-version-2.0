@@ -1662,8 +1662,12 @@ namespace RASv2.Tests
                 const string tgt = @"\\srv\NWC\S1_АР_подрядчик.nwc";
                 files[src] = "v1";
                 Check(ReadyNwc.Decide(src, tgt, null, Exists, Stamp, out _) == ReadyAction.Copy, "в папке нет — копировать");
+                files[tgt] = "v1";
+                Check(ReadyNwc.Decide(src, tgt, null, Exists, Stamp, out _) == ReadyAction.Keep, "в папке та же NWC, плагин не копировал — не трогать");
+                files[tgt] = "из прежней RVT";
+                Check(ReadyNwc.Decide(src, tgt, null, Exists, Stamp, out _) == ReadyAction.Copy,
+                      "в папке другая NWC (выгружена из прежней RVT), плагин не копировал — заменить готовой");
                 files[tgt] = "руками";
-                Check(ReadyNwc.Decide(src, tgt, null, Exists, Stamp, out _) == ReadyAction.Keep, "в папке уже есть, плагин не копировал — не трогать");
                 var last = new ReadyCopy { Target = tgt, Source = src, Stamp = "v1" };
                 Check(ReadyNwc.Decide(src, tgt, last, Exists, Stamp, out _) == ReadyAction.Keep, "файл подрядчика тот же — NWC в папке (и заменённую руками) не трогать");
                 files[src] = "v2";
