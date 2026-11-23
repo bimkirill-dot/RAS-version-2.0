@@ -155,6 +155,22 @@ namespace RASv2.ClashAnalysis.Export
                 else if (MessageBox.Show(owner, text, "Готовые NWC", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                     return null;
             }
+            // замена NWC — сказать, что будет, с путями (разработчик, 23.11.2026: «добавляем стороннюю NWC — пусть плагин пишет, что
+            // сделает, пути и так далее»)
+            var replace = Replacements(tasks, jobs, nwfPlans, nwfOf);
+            if (replace.Count > 0)
+            {
+                var text = "Будет заменено:\n\n" + string.Join("\n\n", replace.Take(10)) + (replace.Count > 10 ? $"\n\n… и ещё {replace.Count - 10}" : "") +
+                           "\n\nПродолжить?";
+                if (unattended != null)
+                {
+                    var line = $"Замена NWC: {replace.Count(r => !r.Left)}, остаются в NWF лишние модели: {replace.Count(r => r.Left)} — подробно в журнале";
+                    notes.Add("По расписанию: " + line);
+                    unattended.Notes.Add(line);
+                }
+                else if (MessageBox.Show(owner, text, "Замена NWC", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.Yes) != MessageBoxResult.Yes)
+                    return null;
+            }
             foreach (var t in tasks) AskTests(owner, t, nwfPlans.Where(n => nwfOf[n] == t).ToList(), unattended);
             var todo = jobs.Count(j => j.Skip == null) + nwfPlans.Count(n => n.Skip == null);
             if (todo == 0)
@@ -184,6 +200,14 @@ namespace RASv2.ClashAnalysis.Export
                 if (unattended != null) unattended.Refused = "журнал выгрузки не создался: " + ex.Message;
                 else MessageBox.Show(owner, "Журнал выгрузки не создался: " + ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
                 return null;
+            }
+            if (replace.Count > 0)
+            {
+                journal.Line("Замена NWC (предупреждение перед запуском):");
+                foreach (var r in replace)
+                    foreach (var l in r.ToString().Split('\n'))
+                        journal.Line("  " + l);
+                journal.Line("");
             }
             var outcome = new RunOutcome { Journal = journalPath, Started = DateTime.Now };
             outcome.Notes.AddRange(notes);
@@ -292,7 +316,11 @@ namespace RASv2.ClashAnalysis.Export
                 if (view.Cancelled) NwfStage.Stopped(NwfItems, view.Changed);
                 else NwfStage.Run(NwfPlans, NwfItems, Journal, view.Changed, () => view.Cancelled, view.Pump);
                 foreach (var t in Tasks)
-                    RememberTests(t, NwfPlans.Select((n, i) => (n, NwfItems[i])).Where(x => NwfOf[x.n] == t).ToList(), Journal);
+                {
+                    var mine = NwfPlans.Select((n, i) => (n, NwfItems[i])).Where(x => NwfOf[x.n] == t).ToList();
+                    RememberTests(t, mine, Journal);
+                    RememberModels(t, mine, Journal);
+                }
             }
 
             /// <summary>Ошибка сквозь окно уронила бы Revit: то, что не кончилось, — ошибкой, причина — в журнал и ras.log.</summary>
@@ -393,6 +421,50 @@ namespace RASv2.ClashAnalysis.Export
             catch (Exception ex)
             {
                 journal.Line("какие файлы проверок у NWF — не записано: " + ex.Message);
+            }
+        }
+
+        /// <summary>Что заменится: готовые NWC в папке задачи и модели в NWF (по записи после прошлой сборки NWF).</summary>
+        private static List<NwcReplacement> Replacements(IList<ExportTask> tasks, IList<NwcJob> jobs, IList<NwfPlan> plans, Dictionary<NwfPlan, ExportTask> nwfOf)
+        {
+            try
+            {
+                var states = tasks.Select(t => (Task: t, Path: RunStates.PathOf(t))).Where(x => x.Path != null)
+                    .ToDictionary(x => x.Task, x => RunStates.Load(x.Path));
+                var known = states.Values.SelectMany(s => s.Ready ?? new List<ReadyCopy>()).ToList();
+                var list = NwcReplace.Folder(jobs, known, File.Exists, ReadyNwc.StampOf);
+                foreach (var p in plans)
+                {
+                    if (!nwfOf.TryGetValue(p, out var t) || !states.TryGetValue(t, out var state)) continue;
+                    var last = (state.Models ?? new List<NwfModels>()).LastOrDefault(m => string.Equals(m.Nwf, p.NwfPath, StringComparison.OrdinalIgnoreCase));
+                    list.AddRange(NwcReplace.Nwf(p, last, File.Exists));
+                }
+                return list;
+            }
+            catch (Exception ex)
+            {
+                RASv2.Core.Log.Write("ClashAnalysis", "Замена NWC: предупреждение не собрано", ex);
+                return new List<NwcReplacement>();
+            }
+        }
+
+        /// <summary>Какие NWC в NWF — в состояние задачи после её сборки (для предупреждения о замене в следующий раз).</summary>
+        private static void RememberModels(ExportTask task, List<(NwfPlan Plan, NwcProgress Item)> nwfs, ExportJournal journal)
+        {
+            var path = RunStates.PathOf(task);
+            if (path == null) return;
+            try
+            {
+                var state = RunStates.Load(path);
+                var marks = nwfs.Where(x => x.Item.State == NwcState.Done && !x.Plan.ReportsOnly)
+                    .Select(x => NwcReplace.After(x.Plan, (state.Models ?? new List<NwfModels>()).LastOrDefault(m =>
+                        string.Equals(m.Nwf, x.Plan.NwfPath, StringComparison.OrdinalIgnoreCase)), File.Exists))
+                    .ToList();
+                if (marks.Count > 0) RunStates.Save(path, new RowRun[0], new ItemTime[0], models: marks);
+            }
+            catch (Exception ex)
+            {
+                journal.Line("какие модели в NWF — не записано: " + ex.Message);
             }
         }
 

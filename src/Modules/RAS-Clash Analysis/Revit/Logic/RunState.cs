@@ -81,6 +81,8 @@ namespace RASv2.ClashAnalysis.Logic
         [DataMember(Order = 3)] public List<NwfTests> Tests { get; set; } = new List<NwfTests>();
         /// <summary>Готовые NWC подрядчика: что скопировано в папку NWC последним (12.11.2026, ReadyNwc).</summary>
         [DataMember(Order = 4)] public List<ReadyCopy> Ready { get; set; } = new List<ReadyCopy>();
+        /// <summary>Какие NWC в NWF после её последней сборки (23.11.2026, NwcReplace).</summary>
+        [DataMember(Order = 5)] public List<NwfModels> Models { get; set; } = new List<NwfModels>();
     }
 
     /// <summary>Модель строки для жёлтого «модель изменилась»: дата модели (null — не узнали) и дата её NWC (null — NWC нет).</summary>
@@ -157,10 +159,16 @@ namespace RASv2.ClashAnalysis.Logic
 
         /// <summary>Записать поверх того, что в файле сейчас (коллега мог выгрузить другую строку): строки — по ключу, NWC — по пути.</summary>
         public static void Save(string path, IEnumerable<RowRun> rows, IEnumerable<ItemTime> items, IEnumerable<NwfTests> tests = null,
-            IEnumerable<ReadyCopy> ready = null)
+            IEnumerable<ReadyCopy> ready = null, IEnumerable<NwfModels> models = null)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             var file = Load(path);
+            if (file.Models == null) file.Models = new List<NwfModels>();
+            foreach (var m in models ?? Enumerable.Empty<NwfModels>())
+            {
+                file.Models.RemoveAll(x => string.Equals(x.Nwf, m.Nwf, StringComparison.OrdinalIgnoreCase));
+                file.Models.Add(m);
+            }
             foreach (var r in ready ?? Enumerable.Empty<ReadyCopy>())
             {
                 file.Ready.RemoveAll(x => string.Equals(x.Target, r.Target, StringComparison.OrdinalIgnoreCase));
