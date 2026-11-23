@@ -62,6 +62,11 @@ namespace RASv2.BlockMirrorRotation.Revit
     internal sealed class SegmentText
     {
         public string Override, Prefix, Suffix, Above, Below;
+        /// <summary>
+        /// Начало сегмента и место его числа (TextPosition) до отражения: у размера, оставленного как на листе, вынесенное число
+        /// возвращается на свою сторону линии (23.11.2026, «100» цепочки «100 / 200×9» на листе 7 Фм-1 ушла выноской наверх).
+        /// </summary>
+        public XYZ Origin, Text;
     }
 
     internal sealed class TextState
@@ -631,13 +636,15 @@ namespace RASv2.BlockMirrorRotation.Revit
             d.LinePoint = (dim.Curve as Line)?.Origin;
             if (dim.NumberOfSegments == 0)
             {
-                d.Texts.Add(new SegmentText { Override = dim.ValueOverride, Prefix = dim.Prefix, Suffix = dim.Suffix, Above = dim.Above, Below = dim.Below });
+                d.Texts.Add(new SegmentText { Override = dim.ValueOverride, Prefix = dim.Prefix, Suffix = dim.Suffix, Above = dim.Above, Below = dim.Below,
+                    Origin = Try(() => dim.Origin), Text = Try(() => dim.TextPosition) });
                 if (dim.Value.HasValue) d.Values.Add(dim.Value.Value);
             }
             else
                 foreach (DimensionSegment seg in dim.Segments)
                 {
-                    d.Texts.Add(new SegmentText { Override = seg.ValueOverride, Prefix = seg.Prefix, Suffix = seg.Suffix, Above = seg.Above, Below = seg.Below });
+                    d.Texts.Add(new SegmentText { Override = seg.ValueOverride, Prefix = seg.Prefix, Suffix = seg.Suffix, Above = seg.Above, Below = seg.Below,
+                        Origin = Try(() => seg.Origin), Text = Try(() => seg.TextPosition) });
                     if (seg.Value.HasValue) d.Values.Add(seg.Value.Value);
                 }
             return d;

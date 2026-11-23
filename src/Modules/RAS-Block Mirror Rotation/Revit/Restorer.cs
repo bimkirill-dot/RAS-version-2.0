@@ -1077,6 +1077,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _doc.Regenerate();
             }
             if (tries > 0) info += $"; встал не сразу — ещё попыток {tries}";
+            var texts = KeepTexts(view, state, dim, s, along, Across, mm);
+            if (texts > 0) info += $"; вынесенных чисел на прежнюю сторону линии {texts}";
             var miss = Rest().GetLength() * mm;
             info += (owner != null ? "; аннотация нескольких стержней " + RevitCompat.Value(owner.Id) + " — двигается она" : "") +
                     (miss > 1 ? $"; НЕ ВСТАЛ: до места {miss:0.#} мм листа" : "");
@@ -1089,6 +1091,65 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
             _report.Debug.Add(head + info + (both ? " — элементы с обеих сторон, как на листе"
                 : closer ? " — снаружи чертежа, как на листе до элементов не дальше — как на листе" : " — как на листе"));
+        }
+
+        /// <summary>
+        /// Числа сегментов размера, оставленного как на листе: поперёк линии — с той же стороны, что на листе, вдоль — как отразились
+        /// с элементами (23.11.2026, лист 7 Фм-1: «100» цепочки «100 / 200×9» вынесена выноской вниз, после отражения ушла наверх —
+        /// «этот 100 должен быть всё-таки снизу»). Двигаются только числа, которые стоят не там (обычные — над линией — не трогаются).
+        /// Сегмент после отражения — тот, чьё начало ближе к отражённому прежнему началу (порядок цепочки отражение переворачивает).
+        /// </summary>
+        private int KeepTexts(View view, ViewState state, Dimension dim, DimensionState s, XYZ along, Func<XYZ, XYZ> across, double mm)
+        {
+            var now = new List<(XYZ Origin, Func<XYZ> Get, Action<XYZ> Set, Func<bool> Adjustable)>();
+            if (dim.NumberOfSegments == 0)
+                now.Add((dim.Origin, () => dim.TextPosition, p => dim.TextPosition = p, () => dim.IsTextPositionAdjustable()));
+            else
+                foreach (DimensionSegment seg in dim.Segments)
+                {
+                    var g = seg;
+                    now.Add((g.Origin, () => g.TextPosition, p => g.TextPosition = p, () => g.IsTextPositionAdjustable()));
+                }
+            var moved = 0;
+            var used = new HashSet<int>();
+            foreach (var t in s.Texts)
+            {
+                if (t.Origin == null || t.Text == null) continue;
+                var mapped = Map(t.Origin);
+                var best = -1;
+                var bestDistance = double.MaxValue;
+                for (var i = 0; i < now.Count; i++)
+                {
+                    if (used.Contains(i) || now[i].Origin == null) continue;
+                    var dl = Math.Abs((now[i].Origin - mapped).DotProduct(along));
+                    if (dl < bestDistance) { bestDistance = dl; best = i; }
+                }
+                // дальше 1 мм листа вдоль линии — не тот сегмент
+                if (best < 0 || bestDistance * mm > 1) continue;
+                used.Add(best);
+                var n = now[best];
+                try
+                {
+                    if (!n.Adjustable()) continue;
+                    var d = t.Text - t.Origin;
+                    var kept = Keep(view, state, t.Origin + d) - Keep(view, state, t.Origin);
+                    var mirrored = MapVector(d);
+                    var offset = across(kept) + (mirrored - across(mirrored));
+                    // глубина — у самого числа
+                    var current = n.Get();
+                    var want = n.Origin + offset;
+                    want = want + view.ViewDirection * (current - want).DotProduct(view.ViewDirection);
+                    if ((want - current).GetLength() * mm < 0.5) continue;
+                    n.Set(want);
+                    moved++;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                {
+                    _report.Debug.Add($"размер | {view.Name} | {RevitCompat.Value(dim.Id)} | число сегмента не переставлено: {ex.Message}");
+                }
+            }
+            if (moved > 0) _doc.Regenerate();
+            return moved;
         }
 
         // линии размеров снаружи чертежа, оставленных как на листе, — у текущего вида: вертикальные (x) и горизонтальные (y)
