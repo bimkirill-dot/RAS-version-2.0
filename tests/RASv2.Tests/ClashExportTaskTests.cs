@@ -1684,6 +1684,36 @@ namespace RASv2.Tests
                 Check(ReadyNwc.Lost(new[] { lostJob, new NwcJob { Model = new ExportModel { Path = "a.rvt" }, NwcPath = "a.nwc" } }, Exists).Single() == lostJob,
                       "перед запуском — вопрос только о потерянных готовых NWC");
 
+                // предупреждение о замене NWC (23.11.2026)
+                files[src] = "v1";
+                files[tgt] = "из прежней RVT";
+                var readyJob = new NwcJob { Model = new ExportModel { Path = src }, Ready = src, NwcPath = tgt };
+                var folder = NwcReplace.Folder(new[] { readyJob }, new List<ReadyCopy>(), Exists, Stamp);
+                Check(folder.Count == 1 && folder[0].Was == tgt && folder[0].Becomes.Contains(src) && folder[0].Why.Contains("прежней модели"),
+                      "замена: в папке NWC прежней модели — будет заменена готовой, с путями");
+                Check(NwcReplace.Folder(new[] { readyJob }, new List<ReadyCopy> { new ReadyCopy { Target = tgt, Source = src, Stamp = "v0" } }, Exists, Stamp).Count == 0,
+                      "замена: обычное обновление файла подрядчика — не замена");
+                var otherCopy = NwcReplace.Folder(new[] { readyJob }, new List<ReadyCopy> { new ReadyCopy { Target = tgt, Source = src2, Stamp = "x" } }, Exists, Stamp);
+                Check(otherCopy.Count == 1 && otherCopy[0].Why.Contains(src2), "замена: в папке копия другого файла подрядчика");
+                files[tgt] = "v1";
+                Check(NwcReplace.Folder(new[] { readyJob }, new List<ReadyCopy>(), Exists, Stamp).Count == 0, "замена: в папке тот же файл — ничего");
+
+                const string nwfPath = @"\\srv\NWF\S1.nwf";
+                files[nwfPath] = "nwf";
+                files[@"C:\Локально\S1_АР.nwc"] = "a";
+                files[@"\\srv\NWC\S1_ВК.nwc"] = "b";
+                var nwfPlan = new NwfPlan { NwfPath = nwfPath, Nwcs = new List<string> { @"C:\Локально\S1_АР.nwc", @"\\srv\NWC\S1_ВК.nwc" } };
+                var lastModels = new NwfModels { Nwf = nwfPath, Models = new List<string> { @"\\srv\NWC\S1_АР.nwc", @"\\srv\NWC\S1_ВК.nwc", @"\\srv\NWC\S1_АР_старая.nwc" } };
+                var inNwf = NwcReplace.Nwf(nwfPlan, lastModels, Exists);
+                Check(inNwf.Count == 2 && inNwf.Any(r => !r.Left && r.Was == @"\\srv\NWC\S1_АР.nwc" && r.Becomes == @"C:\Локально\S1_АР.nwc") &&
+                      inNwf.Any(r => r.Left && r.Name == "S1_АР_старая.nwc"),
+                      "NWF: та же модель из другой папки — заменится, модели, которой у строки нет, — останется");
+                Check(NwcReplace.Nwf(nwfPlan, null, Exists).Count == 0, "NWF: что в ней — неизвестно (не собиралась с записью) — молчать");
+                var after = NwcReplace.After(nwfPlan, lastModels, Exists);
+                Check(after.Models.Count == 3 && after.Models.Contains(@"C:\Локально\S1_АР.nwc") && after.Models.Contains(@"\\srv\NWC\S1_АР_старая.nwc") &&
+                      !after.Models.Contains(@"\\srv\NWC\S1_АР.nwc"),
+                      "после сборки NWF: NWC строки и оставшиеся лишние");
+
                 // что скопировано — в файле состояния задачи
                 var dir = Path.Combine(Path.GetTempPath(), "ras-ready-" + Guid.NewGuid().ToString("N"));
                 try
