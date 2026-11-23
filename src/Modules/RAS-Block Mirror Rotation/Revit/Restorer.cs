@@ -154,6 +154,72 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
             _report.Views++;
+            Multi(view);
+        }
+
+        private sealed class MultiCheck
+        {
+            public ElementId Dim, Owner;
+            public XYZ Target, Along;
+            public string Head;
+        }
+
+        private readonly List<MultiCheck> _multi = new List<MultiCheck>();
+
+        /// <summary>
+        /// Аннотации нескольких стержней, сдвинутые на прежнюю сторону, — после фиксации вида ещё раз: текст размера не на месте —
+        /// сдвинуть аннотацию отдельной операцией и проверить (23.11.2026: «100 / 200×9» на листе 7 — в который раз наверху).
+        /// </summary>
+        private void Multi(View view)
+        {
+            if (_multi.Count == 0) return;
+            var checks = _multi.ToList();
+            _multi.Clear();
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var normal = view.ViewDirection;
+            XYZ Rest(MultiCheck c)
+            {
+                if (!(_doc.GetElement(c.Dim) is Dimension dim) || !(Snapshot.TextPoint(dim) is XYZ text)) return XYZ.Zero;
+                var v = c.Target - text;
+                var r = v - c.Along * v.DotProduct(c.Along);
+                return r - normal * r.DotProduct(normal);
+            }
+            foreach (var c in checks)
+            {
+                var first = Rest(c).GetLength() * mm;
+                if (first <= 1)
+                {
+                    _report.Debug.Add(c.Head + $"после фиксации вида — на месте ({first:0.#} мм)");
+                    continue;
+                }
+                var errors = new List<string>();
+                try
+                {
+                    for (var i = 0; i < 3 && Rest(c).GetLength() * mm > 1; i++)
+                        using (var t = new Transaction(_doc, "RAS: аннотация нескольких стержней"))
+                        {
+                            var options = t.GetFailureHandlingOptions();
+                            options.SetFailuresPreprocessor(new QuietWarnings(errors));
+                            t.SetFailureHandlingOptions(options);
+                            t.Start();
+                            var owner = _doc.GetElement(c.Owner);
+                            var pinned = owner.Pinned;
+                            if (pinned) owner.Pinned = false;
+                            ElementTransformUtils.MoveElement(_doc, c.Owner, Rest(c));
+                            if (pinned) owner.Pinned = true;
+                            t.Commit();
+                        }
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                {
+                    errors.Add(ex.Message.Split('\n')[0]);
+                }
+                var last = Rest(c).GetLength() * mm;
+                _report.Debug.Add(c.Head + $"после фиксации вида до места {first:0.#} мм — сдвинута ещё раз, осталось {last:0.#} мм" +
+                                  (errors.Count > 0 ? "; " + string.Join("; ", errors.Distinct().Take(2)) : ""));
+                if (last > 1)
+                    _report.Add(view, c.Owner, "аннотация нескольких стержней", $"размер не встал на прежнюю сторону: до места {last:0.#} мм листа — поправьте руками");
+            }
         }
 
         /// <summary>Один элемент: ошибка — строка итога, остальные элементы вида идут дальше.</summary>
@@ -1049,6 +1115,16 @@ namespace RASv2.BlockMirrorRotation.Revit
             // размер аннотации нескольких стержней («100 / 200×9», 19.11.2026) принадлежит ей — Revit ставит его обратно;
             // двигать аннотацию (вместе с размером и маркой)
             var owner = MultiOwner(view, dim);
+            // у её размера линия и сегменты — не там, где он нарисован (23.11.2026: «встал», а на листе наверху; четвёртый
+            // прогон подряд) — сторона и сдвиг по тексту размера, как он виден на листе
+            XYZ textTarget = null;
+            if (owner != null && s.TextPoint != null && Snapshot.TextPoint(dim) is XYZ textNow)
+            {
+                textTarget = Keep(view, state, s.TextPoint);
+                var byText = Across(textTarget - textNow);
+                info += $"; по тексту размера {byText.GetLength() * mm:0.#} мм (по линии было бы {shift.GetLength() * mm:0.#})";
+                shift = byText;
+            }
             var moving = owner ?? (Element)dim;
             var pinned = moving.Pinned;
             if (pinned) moving.Pinned = false;
@@ -1058,6 +1134,11 @@ namespace RASv2.BlockMirrorRotation.Revit
             // встал ли: не встал — ещё до двух попыток на остаток (журнал 19.11: «сдвиг 36 мм», а цепочка осталась наверху)
             XYZ Rest()
             {
+                if (textTarget != null)
+                {
+                    var text = Snapshot.TextPoint(dim);
+                    return text == null ? XYZ.Zero : Across(textTarget - text);
+                }
                 var now = s.LinePoint != null ? (dim.Curve as Line)?.Origin : Snapshot.Origin(dim);
                 if (now == null) return XYZ.Zero;
                 return Across((s.LinePoint != null ? lineTarget : target) - now);
@@ -1074,6 +1155,9 @@ namespace RASv2.BlockMirrorRotation.Revit
             var miss = Rest().GetLength() * mm;
             info += (owner != null ? "; аннотация нескольких стержней " + RevitCompat.Value(owner.Id) + " — двигается она" : "") +
                     (miss > 1 ? $"; НЕ ВСТАЛ: до места {miss:0.#} мм листа" : "");
+            // проверить ещё раз после фиксации вида: Revit может перестроить аннотацию при фиксации
+            if (owner != null && textTarget != null)
+                _multi.Add(new MultiCheck { Dim = dim.Id, Owner = owner.Id, Target = textTarget, Along = along, Head = head });
             _report.DimensionsMoved++;
             if (both) _report.DimensionsBoth++;
             if (outside)
