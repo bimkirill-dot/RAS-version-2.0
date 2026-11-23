@@ -58,6 +58,14 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// где он нарисован, а текст Revit не отдаёт (23.11.2026: «100 / 200×9» — «встал», а на листе наверху), — сторона по рамке.
         /// </summary>
         public XYZ BoxMin, BoxMax;
+        /// <summary>
+        /// Размер аннотации нескольких стержней: она сама, её тип, стержни, марка — чтобы создать её заново на прежней стороне
+        /// листа (23.11.2026: сдвиг такой аннотации Revit принимает, а на листе она остаётся, где была).
+        /// </summary>
+        public ElementId MultiId, MultiType;
+        public List<ElementId> MultiElements;
+        public XYZ TagHead;
+        public bool TagLeader;
         public int Segments;
         // значения сегментов до отражения, футы — после должны быть те же (порядок цепочки отражение переворачивает)
         public List<double> Values = new List<double>();
@@ -315,6 +323,29 @@ namespace RASv2.BlockMirrorRotation.Revit
                 {
                     skipped.Add($"{view.Name}: {Describe(e)} не запомнен — {ex.Message}");
                 }
+            }
+            // аннотации нескольких стержней — к их размерам
+            try
+            {
+                foreach (var m in new FilteredElementCollector(doc, view.Id).OfClass(typeof(MultiReferenceAnnotation)).Cast<MultiReferenceAnnotation>())
+                {
+                    var ds = v.Dimensions.FirstOrDefault(d => d.Id.Equals(m.DimensionId));
+                    if (ds == null) continue;
+                    ds.MultiId = m.Id;
+                    ds.MultiType = m.GetTypeId();
+                    if (doc.GetElement(m.DimensionId) is Dimension md)
+                        ds.MultiElements = md.References.Cast<Reference>().Select(r => r.ElementId).Where(id => id != ElementId.InvalidElementId)
+                            .Distinct().ToList();
+                    if (doc.GetElement(m.TagId) is IndependentTag t)
+                    {
+                        ds.TagHead = t.TagHeadPosition;
+                        ds.TagLeader = t.HasLeader;
+                    }
+                }
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                skipped.Add($"{view.Name}: аннотации нескольких стержней не запомнены — {ex.Message}");
             }
             v.Others.RemoveAll(o => o == null);
             return v;

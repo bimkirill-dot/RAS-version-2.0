@@ -997,7 +997,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             else if (Zeros(dim) > Zeros(s.Values)) why = "нулевые сегменты";
             if (why == null)
             {
-                Place(view, state, dim, s);
+                dim = Place(view, state, dim, s);
                 CheckValues(view, dim, s);
                 _report.Dimensions++;
                 return;
@@ -1071,13 +1071,13 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Размерная линия — как на листе: с той же стороны чертежа, что до отражения (разработчик, 13.11.2026: «везде как на
         /// листе» — цепочки плана Фм-1 ушли наверх); сдвиг только поперёк линии.
         /// </summary>
-        private void Place(View view, ViewState state, Dimension dim, DimensionState s)
+        private Dimension Place(View view, ViewState state, Dimension dim, DimensionState s)
         {
             var head = $"размер | {view.Name} | {RevitCompat.Value(dim.Id)} | {Mm(s.Values)} | ";
             if (s.Origin == null || !(dim.Curve is Line line))
             {
                 _report.Debug.Add(head + (s.Origin == null ? "начало не запомнено" : "линия не прямая: " + dim.Curve?.GetType().Name));
-                return;
+                return dim;
             }
             var origin = Snapshot.Origin(dim);
             var along = line.Direction;
@@ -1098,7 +1098,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (shift.GetLength() * mm < 0.2)
             {
                 _report.Debug.Add(head + "на месте");
-                return;
+                return dim;
             }
             // как на листе — только цепочки по осям (больше половины ссылок — оси и уровни): «оси снизу, размеры по осям снизу —
             // снизу» (16.11.2026). Остальные — вместе со своими элементами, как их отразил Revit: «600» и «2700» на листе 6 после
@@ -1130,11 +1130,30 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 _report.DimensionsMirrored++;
                 _report.Debug.Add(head + info + " — отражён вместе с элементами");
-                return;
+                return dim;
             }
             // размер аннотации нескольких стержней («100 / 200×9», 19.11.2026) принадлежит ей — Revit ставит его обратно;
             // двигать аннотацию (вместе с размером и маркой)
             var owner = MultiOwner(view, dim);
+            // аннотация нескольких стержней: сдвиг Revit принимает, а на листе она остаётся, где её поставило отражение (19–23.11.2026,
+            // «100 / 200×9», пять прогонов) — создать её заново на тех же стержнях: линия и марка — где были на листе
+            if (owner != null && s.MultiType != null && s.MultiElements != null && s.MultiElements.Count > 0)
+            {
+                var made = Recreate(view, state, owner, s, along, out var why);
+                if (made != null)
+                {
+                    _report.DimensionsMoved++;
+                    if (both) _report.DimensionsBoth++;
+                    if (outside)
+                    {
+                        _report.DimensionsOutside++;
+                        Remember(view, state, (made.Curve as Line)?.Origin ?? lineTarget, along);
+                    }
+                    _report.Debug.Add(head + info + $"; аннотация нескольких стержней {RevitCompat.Value(owner.Id)} создана заново на прежней стороне — " + why);
+                    return made;
+                }
+                info += "; создать аннотацию заново не вышло — " + why + "; сдвигается";
+            }
             // у её размера линия и сегменты — не там, где он нарисован, текст Revit не отдаёт (23.11.2026: «встал», а на листе
             // наверху; пятый прогон подряд) — по рамке размера на виде: внешний край (дальний от середины чертежа) — туда, где
             // он был на листе
@@ -1186,6 +1205,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 Remember(view, state, (dim.Curve as Line)?.Origin ?? origin + shift, along);
             }
             _report.Debug.Add(head + info + (both ? " — элементы с обеих сторон, как на листе" : " — как на листе"));
+            return dim;
         }
 
         // линии размеров снаружи чертежа, оставленных как на листе, — у текущего вида: вертикальные (x) и горизонтальные (y)
@@ -1309,6 +1329,78 @@ namespace RASv2.BlockMirrorRotation.Revit
                 worst = Math.Max(worst, d);
             }
             return worst;
+        }
+
+        // аннотации нескольких стержней, созданные заново, — прежние в проверке «остального» не ищутся
+        private readonly HashSet<ElementId> _recreated = new HashSet<ElementId>();
+
+        /// <summary>
+        /// Создать аннотацию нескольких стержней заново: тот же тип и стержни, линия размера и марка — где были на листе (Keep).
+        /// Своя вложенная операция: не создалась или у размера другое число сегментов — откат, прежняя остаётся. why — что вышло.
+        /// </summary>
+        private Dimension Recreate(View view, ViewState state, MultiReferenceAnnotation owner, DimensionState s, XYZ along, out string why)
+        {
+            var type = _doc.GetElement(s.MultiType) as MultiReferenceAnnotationType;
+            if (type == null)
+            {
+                why = "тип аннотации не найден";
+                return null;
+            }
+            var ids = s.MultiElements.Where(id => _doc.GetElement(id) != null).ToList();
+            if (ids.Count == 0)
+            {
+                why = "стержней нет";
+                return null;
+            }
+            using (var st = new SubTransaction(_doc))
+            {
+                st.Start();
+                try
+                {
+                    var origin = Keep(view, state, s.LinePoint ?? s.Origin);
+                    var options = new MultiReferenceAnnotationOptions(type);
+                    options.SetElementsToDimension(ids);
+                    options.DimensionLineOrigin = origin;
+                    options.DimensionLineDirection = along;
+                    options.DimensionPlaneNormal = view.ViewDirection;
+                    options.TagHeadPosition = s.TagHead != null ? Keep(view, state, s.TagHead) : origin;
+                    options.TagHasLeader = s.TagLeader;
+                    var pinned = owner.Pinned;
+                    if (pinned) owner.Pinned = false;
+                    var oldId = owner.Id;
+                    _doc.Delete(oldId);
+                    var made = MultiReferenceAnnotation.Create(_doc, view.Id, options);
+                    _doc.Regenerate();
+                    var dim = made == null ? null : _doc.GetElement(made.DimensionId) as Dimension;
+                    if (dim == null)
+                    {
+                        st.RollBack();
+                        why = "Revit не создал размер";
+                        return null;
+                    }
+                    var segments = Math.Max(1, dim.NumberOfSegments);
+                    if (segments != s.Segments)
+                    {
+                        st.RollBack();
+                        why = $"у новой сегментов {segments}, было {s.Segments}";
+                        return null;
+                    }
+                    if (pinned) made.Pinned = true;
+                    st.Commit();
+                    _recreated.Add(oldId);
+                    var line = (dim.Curve as Line)?.Origin;
+                    var mm = 304.8 / Math.Max(1, view.Scale);
+                    why = $"новая {RevitCompat.Value(made.Id)}, размер {RevitCompat.Value(dim.Id)}, стержней {ids.Count}" +
+                          (line != null ? $", линия от расчётного места {line.DistanceTo(origin) * mm:0.#} мм листа (вдоль линии — не важно)" : "");
+                    return dim;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                {
+                    if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                    why = ex.Message.Split('\n')[0];
+                    return null;
+                }
+            }
         }
 
         /// <summary>Аннотация нескольких стержней, которой принадлежит размер; нет — null.</summary>
@@ -1505,6 +1597,11 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         private void Other(View view, ViewState state, OtherState s)
         {
+            if (_recreated.Contains(s.Id))
+            {
+                _report.Others++;
+                return;
+            }
             var e = _doc.GetElement(s.Id);
             if (e == null)
             {
