@@ -1110,11 +1110,23 @@ namespace RASv2.BlockMirrorRotation.Revit
                     var g = seg;
                     now.Add((g.Origin, () => g.TextPosition, p => g.TextPosition = p, () => g.IsTextPositionAdjustable()));
                 }
+            // смещение числа от начала сегмента — в мм листа: вправо / вверх по виду
+            string Rel(XYZ v) => v == null ? "—" : string.Format(CultureInfo.InvariantCulture, "({0:0.#}; {1:0.#})",
+                v.DotProduct(view.RightDirection) * mm, v.DotProduct(view.UpDirection) * mm);
+            var head = $"число | {view.Name} | {RevitCompat.Value(dim.Id)} | ";
             var moved = 0;
             var used = new HashSet<int>();
-            foreach (var t in s.Texts)
+            for (var k = 0; k < s.Texts.Count; k++)
             {
-                if (t.Origin == null || t.Text == null) continue;
+                var t = s.Texts[k];
+                var line = head + $"сегмент {k + 1} из {s.Texts.Count} (после отражения сегментов {now.Count}): ";
+                if (t.Origin == null || t.Text == null)
+                {
+                    _report.Debug.Add(line + "до отражения не запомнено (" + (t.Origin == null ? "начало" : "число") + ")");
+                    continue;
+                }
+                var d = t.Text - t.Origin;
+                line += "было " + Rel(d);
                 var mapped = Map(t.Origin);
                 var best = -1;
                 var bestDistance = double.MaxValue;
@@ -1125,30 +1137,46 @@ namespace RASv2.BlockMirrorRotation.Revit
                     if (dl < bestDistance) { bestDistance = dl; best = i; }
                 }
                 // дальше 1 мм листа вдоль линии — не тот сегмент
-                if (best < 0 || bestDistance * mm > 1) continue;
+                if (best < 0 || bestDistance * mm > 1)
+                {
+                    _report.Debug.Add(line + (best < 0 ? "; сегмент после отражения не найден" : $"; ближайший сегмент {best + 1} — в {bestDistance * mm:0.#} мм, не он"));
+                    continue;
+                }
                 used.Add(best);
                 var n = now[best];
                 try
                 {
-                    if (!n.Adjustable()) continue;
-                    var d = t.Text - t.Origin;
+                    var current = n.Get();
+                    line += $"; сегмент {best + 1}, сейчас {Rel(current - n.Origin)}";
                     var kept = Keep(view, state, t.Origin + d) - Keep(view, state, t.Origin);
                     var mirrored = MapVector(d);
                     var offset = across(kept) + (mirrored - across(mirrored));
-                    // глубина — у самого числа
-                    var current = n.Get();
                     var want = n.Origin + offset;
                     want = want + view.ViewDirection * (current - want).DotProduct(view.ViewDirection);
-                    if ((want - current).GetLength() * mm < 0.5) continue;
+                    line += $", надо {Rel(want - n.Origin)}";
+                    if ((want - current).GetLength() * mm < 0.5)
+                    {
+                        _report.Debug.Add(line + " — на месте");
+                        continue;
+                    }
+                    if (!n.Adjustable())
+                    {
+                        _report.Debug.Add(line + " — Revit не даёт двигать число (IsTextPositionAdjustable)");
+                        continue;
+                    }
                     n.Set(want);
-                    moved++;
+                    _doc.Regenerate();
+                    var after = n.Get();
+                    var miss = (want - after).GetLength() * mm;
+                    line += $", стало {Rel(after - n.Origin)}" + (miss > 0.5 ? $" — НЕ ВСТАЛО ({miss:0.#} мм)" : " — переставлено");
+                    _report.Debug.Add(line);
+                    if (miss <= 0.5) moved++;
                 }
                 catch (Autodesk.Revit.Exceptions.ApplicationException ex)
                 {
-                    _report.Debug.Add($"размер | {view.Name} | {RevitCompat.Value(dim.Id)} | число сегмента не переставлено: {ex.Message}");
+                    _report.Debug.Add(line + " — ошибка: " + ex.Message);
                 }
             }
-            if (moved > 0) _doc.Regenerate();
             return moved;
         }
 
