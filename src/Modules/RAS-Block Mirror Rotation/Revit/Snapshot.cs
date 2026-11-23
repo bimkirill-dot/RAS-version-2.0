@@ -54,10 +54,10 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// </summary>
         public XYZ LinePoint;
         /// <summary>
-        /// Середина текстов размера (TextPosition) — то, что видно на листе. У размера аннотации нескольких стержней линия и
-        /// сегменты не там, где он нарисован (23.11.2026: «100 / 200×9» — «встал», а на листе наверху), — сторона по тексту.
+        /// Рамка размера на виде (углы) — то, что видно на листе. У размера аннотации нескольких стержней линия и сегменты не там,
+        /// где он нарисован, а текст Revit не отдаёт (23.11.2026: «100 / 200×9» — «встал», а на листе наверху), — сторона по рамке.
         /// </summary>
-        public XYZ TextPoint;
+        public XYZ BoxMin, BoxMax;
         public int Segments;
         // значения сегментов до отражения, футы — после должны быть те же (порядок цепочки отражение переворачивает)
         public List<double> Values = new List<double>();
@@ -292,7 +292,14 @@ namespace RASv2.BlockMirrorRotation.Revit
                             v.Others.Add(OtherOf(e, view));
                             break;
                         case Dimension dim when dim.DimensionShape == DimensionShape.Linear:
-                            v.Dimensions.Add(DimensionOf(doc, dim));
+                            var ds = DimensionOf(doc, dim);
+                            var box = dim.get_BoundingBox(view);
+                            if (box != null)
+                            {
+                                ds.BoxMin = box.Min;
+                                ds.BoxMax = box.Max;
+                            }
+                            v.Dimensions.Add(ds);
                             break;
                         case TextNote text:
                             v.Texts.Add(TextOf(text, view, LinesOf(doc, view, ref lines)));
@@ -540,27 +547,6 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Начало размера: у одиночного — его, у цепочки — середина начал сегментов (Dimension.Origin у цепочки — исключение;
         /// 16.11.2026: на листах Фм-1 не запомнено 42 цепочки из 74 размеров — их оставлял на месте сам Revit).
         /// </summary>
-        /// <summary>Середина текстов размера (TextPosition сегментов или размера); не читается — null.</summary>
-        public static XYZ TextPoint(Dimension dim)
-        {
-            try
-            {
-                if (dim.NumberOfSegments == 0) return dim.TextPosition;
-                XYZ sum = XYZ.Zero;
-                var n = 0;
-                foreach (DimensionSegment seg in dim.Segments)
-                {
-                    sum += seg.TextPosition;
-                    n++;
-                }
-                return n == 0 ? null : sum / n;
-            }
-            catch (Autodesk.Revit.Exceptions.ApplicationException)
-            {
-                return null;
-            }
-        }
-
         public static XYZ Origin(Dimension dim)
         {
             if (dim.NumberOfSegments == 0) return dim.Origin;
@@ -655,7 +641,6 @@ namespace RASv2.BlockMirrorRotation.Revit
             d.Origin = Origin(dim);
             d.Direction = (dim.Curve as Line)?.Direction;
             d.LinePoint = (dim.Curve as Line)?.Origin;
-            d.TextPoint = TextPoint(dim);
             if (dim.NumberOfSegments == 0)
             {
                 d.Texts.Add(new SegmentText { Override = dim.ValueOverride, Prefix = dim.Prefix, Suffix = dim.Suffix, Above = dim.Above, Below = dim.Below });

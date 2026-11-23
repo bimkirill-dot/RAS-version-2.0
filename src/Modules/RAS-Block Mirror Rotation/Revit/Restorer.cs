@@ -160,8 +160,35 @@ namespace RASv2.BlockMirrorRotation.Revit
         private sealed class MultiCheck
         {
             public ElementId Dim, Owner;
-            public XYZ Target, Along;
+            public XYZ Across, Anchor;
+            // внешний край рамки до отражения, как на листе: расстояние от середины чертежа поперёк линии (со знаком)
+            public double Target;
             public string Head;
+        }
+
+        private static IEnumerable<XYZ> Corners(XYZ a, XYZ b)
+        {
+            foreach (var x in new[] { a.X, b.X })
+            foreach (var y in new[] { a.Y, b.Y })
+            foreach (var z in new[] { a.Z, b.Z })
+                yield return new XYZ(x, y, z);
+        }
+
+        /// <summary>Край рамки поперёк линии, дальний от середины чертежа (со знаком).</summary>
+        private static double Outer(IEnumerable<XYZ> corners, XYZ anchor, XYZ across)
+        {
+            var d = corners.Select(p => (p - anchor).DotProduct(across)).ToList();
+            var lo = d.Min();
+            var hi = d.Max();
+            return Math.Abs(lo) > Math.Abs(hi) ? lo : hi;
+        }
+
+        /// <summary>Сколько ещё сдвинуть, чтобы внешний край рамки размера встал на прежнее место листа.</summary>
+        private XYZ BoxRest(View view, MultiCheck c)
+        {
+            var box = (_doc.GetElement(c.Dim) as Dimension)?.get_BoundingBox(view);
+            if (box == null) return XYZ.Zero;
+            return c.Across * (c.Target - Outer(Corners(box.Min, box.Max), c.Anchor, c.Across));
         }
 
         private readonly List<MultiCheck> _multi = new List<MultiCheck>();
@@ -176,14 +203,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             var checks = _multi.ToList();
             _multi.Clear();
             var mm = 304.8 / Math.Max(1, view.Scale);
-            var normal = view.ViewDirection;
-            XYZ Rest(MultiCheck c)
-            {
-                if (!(_doc.GetElement(c.Dim) is Dimension dim) || !(Snapshot.TextPoint(dim) is XYZ text)) return XYZ.Zero;
-                var v = c.Target - text;
-                var r = v - c.Along * v.DotProduct(c.Along);
-                return r - normal * r.DotProduct(normal);
-            }
+            XYZ Rest(MultiCheck c) => BoxRest(view, c);
             foreach (var c in checks)
             {
                 var first = Rest(c).GetLength() * mm;
@@ -1115,16 +1135,21 @@ namespace RASv2.BlockMirrorRotation.Revit
             // размер аннотации нескольких стержней («100 / 200×9», 19.11.2026) принадлежит ей — Revit ставит его обратно;
             // двигать аннотацию (вместе с размером и маркой)
             var owner = MultiOwner(view, dim);
-            // у её размера линия и сегменты — не там, где он нарисован (23.11.2026: «встал», а на листе наверху; четвёртый
-            // прогон подряд) — сторона и сдвиг по тексту размера, как он виден на листе
-            XYZ textTarget = null;
-            if (owner != null && s.TextPoint != null && Snapshot.TextPoint(dim) is XYZ textNow)
+            // у её размера линия и сегменты — не там, где он нарисован, текст Revit не отдаёт (23.11.2026: «встал», а на листе
+            // наверху; пятый прогон подряд) — по рамке размера на виде: внешний край (дальний от середины чертежа) — туда, где
+            // он был на листе
+            MultiCheck box = null;
+            if (owner != null && s.BoxMin != null && s.BoxMax != null && state.Anchor != null)
             {
-                textTarget = Keep(view, state, s.TextPoint);
-                var byText = Across(textTarget - textNow);
-                info += $"; по тексту размера {byText.GetLength() * mm:0.#} мм (по линии было бы {shift.GetLength() * mm:0.#})";
-                shift = byText;
+                var acrossDir = Across(view.UpDirection).GetLength() > Across(view.RightDirection).GetLength()
+                    ? Across(view.UpDirection).Normalize() : Across(view.RightDirection).Normalize();
+                box = new MultiCheck { Dim = dim.Id, Owner = owner.Id, Across = acrossDir, Anchor = Map(state.Anchor), Head = head };
+                box.Target = Outer(Corners(s.BoxMin, s.BoxMax).Select(p => Keep(view, state, p)), box.Anchor, acrossDir);
+                var byBox = BoxRest(view, box);
+                info += $"; по рамке размера {byBox.GetLength() * mm:0.#} мм (по линии было бы {shift.GetLength() * mm:0.#})";
+                shift = byBox;
             }
+            else if (owner != null) info += "; рамки размера нет — по линии";
             var moving = owner ?? (Element)dim;
             var pinned = moving.Pinned;
             if (pinned) moving.Pinned = false;
@@ -1134,11 +1159,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             // встал ли: не встал — ещё до двух попыток на остаток (журнал 19.11: «сдвиг 36 мм», а цепочка осталась наверху)
             XYZ Rest()
             {
-                if (textTarget != null)
-                {
-                    var text = Snapshot.TextPoint(dim);
-                    return text == null ? XYZ.Zero : Across(textTarget - text);
-                }
+                if (box != null) return BoxRest(view, box);
                 var now = s.LinePoint != null ? (dim.Curve as Line)?.Origin : Snapshot.Origin(dim);
                 if (now == null) return XYZ.Zero;
                 return Across((s.LinePoint != null ? lineTarget : target) - now);
@@ -1156,8 +1177,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             info += (owner != null ? "; аннотация нескольких стержней " + RevitCompat.Value(owner.Id) + " — двигается она" : "") +
                     (miss > 1 ? $"; НЕ ВСТАЛ: до места {miss:0.#} мм листа" : "");
             // проверить ещё раз после фиксации вида: Revit может перестроить аннотацию при фиксации
-            if (owner != null && textTarget != null)
-                _multi.Add(new MultiCheck { Dim = dim.Id, Owner = owner.Id, Target = textTarget, Along = along, Head = head });
+            if (box != null) _multi.Add(box);
             _report.DimensionsMoved++;
             if (both) _report.DimensionsBoth++;
             if (outside)
