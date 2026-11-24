@@ -89,6 +89,11 @@ namespace RASv2.BlockMirrorRotation.Revit
         public XYZ Ref;
         public double RefB, RefU;
         public string RefWhat;
+        /// <summary>
+        /// Выравнивание до отражения (HorizontalTextAlignment); −1 — не запомнено (по знаку RefB). Revit при отражении меняет
+        /// «влево» на «вправо» — надпись прижимается к другому краю рамки (24.11.2026, лист 13 Фм-1).
+        /// </summary>
+        public int Align = -1;
         public List<XYZ> Ends = new List<XYZ>();
         public List<XYZ> Elbows = new List<XYZ>();
     }
@@ -719,6 +724,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 // размеры не читаются — опора в Coord, как было
             }
+            t.Align = (int)text.HorizontalAlignment;
             t.RefB = text.HorizontalAlignment == HorizontalTextAlignment.Left ? width / 2
                 : text.HorizontalAlignment == HorizontalTextAlignment.Right ? -width / 2 : 0;
             if (anchor != null)

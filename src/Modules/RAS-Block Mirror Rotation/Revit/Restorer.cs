@@ -737,6 +737,16 @@ namespace RASv2.BlockMirrorRotation.Revit
             // опорная точка (середина по ширине, по высоте — крепление выноски, низ на полке или середина) — в отражённую;
             // запомнено до 24.11.2026 без неё — верхним углом, как прежде
             var mm = 304.8 / Math.Max(1, view.Scale);
+            // выравнивание — прежнее: Revit при отражении меняет «влево» на «вправо», и надпись прижимается к другому краю рамки
+            // (24.11.2026, лист 13: рамка «Фрагмент …» вдвое шире надписи — текст уехал вправо на полрамки)
+            var align = s.Align >= 0 ? (HorizontalTextAlignment)s.Align
+                : s.RefB > Eps ? HorizontalTextAlignment.Left : s.RefB < -Eps ? HorizontalTextAlignment.Right : HorizontalTextAlignment.Center;
+            var wasAlign = text.HorizontalAlignment;
+            if (wasAlign != align)
+            {
+                text.HorizontalAlignment = align;
+                _doc.Regenerate();
+            }
             var leaders = text.GetLeaders();
             // с выносками — как на листе от острия первой выноски, острия — на отражённые элементы (24.11.2026, лист 13 Фм-1:
             // «Фрагмент …» отражённой опорой — выноска крепится к низу текста, а стена после отражения сверху вниз оказалась над
@@ -767,7 +777,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var was = s.Coord + s.Base * s.RefB - s.Ends[0];
                 var got = MidTop(view, text) - end;
                 _report.Debug.Add($"текст | {view.Name} | {RevitCompat.Value(s.Id)} | «{Short(text.Text)}» | как на листе от острия выноски, " +
-                                  $"выносок {leaders.Count}; поворот {angle * 180 / Math.PI:0.#}°, выравнивание {text.HorizontalAlignment}; " +
+                                  $"выносок {leaders.Count}; поворот {angle * 180 / Math.PI:0.#}°, выравнивание " +
+                                  (wasAlign != align ? $"{wasAlign} → {align}" : $"{align}") + "; " +
                                   $"середина верха от острия: было ({was.DotProduct(state.Right) * mm:0.#}; {was.DotProduct(state.Up) * mm:0.#}), " +
                                   $"стало ({got.DotProduct(view.RightDirection) * mm:0.#}; {got.DotProduct(view.UpDirection) * mm:0.#}) мм листа" +
                                   (miss > 0.5 ? $"; с первого раза не встал — {miss:0.#} мм" : ""));
