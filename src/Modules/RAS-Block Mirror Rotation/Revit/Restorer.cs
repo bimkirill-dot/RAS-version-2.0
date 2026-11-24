@@ -66,6 +66,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         public Report Run(Snapshot snapshot, bool renameGrids, Action<int> progress)
         {
             _report.Notes.AddRange(snapshot.Skipped.Take(200));
+            foreach (var v in snapshot.Views) OldAnchor(v);
             for (var i = 0; i < snapshot.Views.Count; i++)
             {
                 progress?.Invoke(i);
@@ -75,6 +76,27 @@ namespace RASv2.BlockMirrorRotation.Revit
             CheckViewports(snapshot);
             if (renameGrids) RenameGrids();
             return _report;
+        }
+
+        /// <summary>
+        /// Запомнено прежней сборкой: якорь — середина концов осей (24.11.2026, лист 13 Фм-1 — здание ушло вниз от осей) —
+        /// пересчитать в середину сетки осей; где он был на листе — сдвиг по направлениям вида до отражения и масштабу.
+        /// </summary>
+        private void OldAnchor(ViewState v)
+        {
+            if (v.AnchorWhat != "середина осей" || v.Anchor == null || v.AnchorOnSheet == null || v.Right == null || v.Up == null) return;
+            var anchor = Snapshot.GridMiddle(v.Datums, v.Right, v.Up);
+            if (anchor == null) return;
+            var d = anchor - v.Anchor;
+            double x = d.DotProduct(v.Right) / v.Scale, y = d.DotProduct(v.Up) / v.Scale;
+            var rotation = (_doc.GetElement(v.ViewportId) as Viewport)?.Rotation ?? ViewportRotation.None;
+            var sheet = rotation == ViewportRotation.Clockwise ? new XYZ(y, -x, 0)
+                : rotation == ViewportRotation.Counterclockwise ? new XYZ(-y, x, 0) : new XYZ(x, y, 0);
+            _report.Debug.Add($"якорь | {v.Name} | запомнен серединой концов осей — пересчитан в середину сетки: сдвиг {d.GetLength() * 304.8:0} мм " +
+                              $"модели, {sheet.GetLength() * 304.8:0.#} мм листа");
+            v.Anchor = anchor;
+            v.AnchorOnSheet = v.AnchorOnSheet + sheet;
+            v.AnchorWhat = Snapshot.GridMiddleWhat;
         }
 
         private XYZ Map(XYZ p)

@@ -343,10 +343,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 string what = null;
                 if (!view.CropBoxActive && v.Datums.Count > 0)
                 {
-                    var ends = v.Datums.SelectMany(d => new[] { d.End0, d.End1 }).ToList();
-                    anchor = new XYZ((ends.Min(p => p.X) + ends.Max(p => p.X)) / 2, (ends.Min(p => p.Y) + ends.Max(p => p.Y)) / 2,
-                                     (ends.Min(p => p.Z) + ends.Max(p => p.Z)) / 2);
-                    what = "середина осей";
+                    anchor = GridMiddle(v.Datums, v.Right, v.Up);
+                    what = GridMiddleWhat;
                 }
                 var center = ModelCenter(view, out v.Model, e => snap.Seen(e, view.Id));
                 if (anchor == null)
@@ -380,6 +378,38 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 skipped.Add($"{view.Name}: место вида на листе не запомнено — {ex.Message}");
             }
+        }
+
+        public const string GridMiddleWhat = "середина сетки осей";
+
+        /// <summary>
+        /// Середина сетки осей: поперёк вертикальных осей — между крайними из них, поперёк горизонтальных — так же; по концам
+        /// линий нельзя (24.11.2026, лист 13 Фм-1: оси вытянуты вниз под размеры — середина концов ниже середины здания, после
+        /// отражения сверху вниз здание ушло на 160 мм листа вниз, а оси и размеры остались на месте). Сетка отражается вместе
+        /// со зданием — её середина тоже.
+        /// </summary>
+        public static XYZ GridMiddle(List<DatumState> datums, XYZ right, XYZ up)
+        {
+            var ends = datums.SelectMany(d => new[] { d.End0, d.End1 }).Where(p => p != null).ToList();
+            if (ends.Count == 0) return null;
+            var mid = new XYZ((ends.Min(p => p.X) + ends.Max(p => p.X)) / 2, (ends.Min(p => p.Y) + ends.Max(p => p.Y)) / 2,
+                              (ends.Min(p => p.Z) + ends.Max(p => p.Z)) / 2);
+            if (right == null || up == null) return mid;
+            var across = new List<double>();
+            var along = new List<double>();
+            foreach (var d in datums)
+            {
+                if (d.End0 == null || d.End1 == null) continue;
+                var dir = d.End1 - d.End0;
+                if (dir.GetLength() < 1e-9) continue;
+                var c = (d.End0 + d.End1) / 2;
+                // ось вдоль «вверх» — её место по «вправо», и наоборот
+                if (Math.Abs(dir.DotProduct(up)) > Math.Abs(dir.DotProduct(right))) across.Add(c.DotProduct(right));
+                else along.Add(c.DotProduct(up));
+            }
+            var r = across.Count > 0 ? (across.Min() + across.Max()) / 2 : mid.DotProduct(right);
+            var u = along.Count > 0 ? (along.Min() + along.Max()) / 2 : mid.DotProduct(up);
+            return mid + right * (r - mid.DotProduct(right)) + up * (u - mid.DotProduct(up));
         }
 
         /// <summary>
