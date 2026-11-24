@@ -23,6 +23,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         public string Title;
         public long At;
         public string Build;
+        // видов запомнено — до Snapshot: для окна читается только начало файла (ReadInfo)
+        public int Views;
         public string Journal;
         public string ShotsDir;
         public Dictionary<string, int> Warnings = new Dictionary<string, int>();
@@ -88,6 +90,31 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var version = r.ReadInt32();
                 if (version > Version) throw new InvalidDataException("файл записан более новой сборкой плагина");
                 return (SavedRun)Bind(Read(r), typeof(SavedRun));
+            }
+        }
+
+        /// <summary>Что показать в окне — имя, когда, видов; читается начало файла, до оформления (Snapshot — последнее поле).</summary>
+        public static SavedRun ReadInfo(string path)
+        {
+            using (var file = File.OpenRead(path))
+            using (var zip = new GZipStream(file, CompressionMode.Decompress))
+            using (var r = new BinaryReader(zip, Encoding.UTF8))
+            {
+                if (r.ReadString() != Magic) throw new InvalidDataException("не файл запомненного отражения");
+                if (r.ReadInt32() > Version) throw new InvalidDataException("файл записан более новой сборкой плагина");
+                if (r.ReadByte() != Obj) throw new InvalidDataException("файл повреждён");
+                var info = new SavedRun();
+                var n = r.ReadInt32();
+                for (var i = 0; i < n; i++)
+                {
+                    var name = r.ReadString();
+                    if (name == nameof(SavedRun.Snapshot) || name == nameof(SavedRun.Journal)) break;
+                    var v = Read(r);
+                    if (name == nameof(SavedRun.Title)) info.Title = v as string;
+                    else if (name == nameof(SavedRun.At) && v is long at) info.At = at;
+                    else if (name == nameof(SavedRun.Views) && v is int views) info.Views = views;
+                }
+                return info;
             }
         }
 

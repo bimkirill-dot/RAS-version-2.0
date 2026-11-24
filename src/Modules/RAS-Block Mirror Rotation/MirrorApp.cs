@@ -102,25 +102,36 @@ namespace RASv2.BlockMirrorRotation
                 var views = Snapshot.ViewsOnSheets(doc);
                 // запомненное отражение («Только вернуть», 24.11.2026)
                 var savedPath = SnapshotFile.Find(_context.LocalDataDir, doc);
-                SavedRun saved = null;
+                // до окна — только начало файла (имя, дата, видов): весь файл (5 МБ) читался до окна, и кнопка ждала (24.11.2026)
                 string savedInfo = null;
                 if (savedPath != null)
                 {
                     try
                     {
-                        saved = SnapshotFile.Load(savedPath);
-                        savedInfo = $"«{saved.Title}», {new DateTime(saved.At):dd.MM.yyyy HH:mm}, видов {saved.Snapshot?.Views.Count ?? 0}";
+                        var head = SnapshotFile.ReadInfo(savedPath);
+                        savedInfo = $"«{head.Title}», {new DateTime(head.At):dd.MM.yyyy HH:mm}" + (head.Views > 0 ? ", видов " + head.Views : "");
                     }
                     catch (Exception ex)
                     {
                         _context.Log.Error("Отразить блок: запомненное отражение не прочитано — " + savedPath, ex);
                     }
                 }
-                var window = new MirrorWindow(views.Count, saved?.Snapshot != null ? savedInfo : null);
+                var window = new MirrorWindow(views.Count, savedInfo);
                 new WindowInteropHelper(window).Owner = app.MainWindowHandle;
                 if (window.ShowDialog() != true) return;
                 if (window.Mode == MirrorMode.RestoreOnly)
                 {
+                    SavedRun saved;
+                    try
+                    {
+                        saved = SnapshotFile.Load(savedPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        _context.Log.Error("Отразить блок: запомненное отражение не прочитано — " + savedPath, ex);
+                        TaskDialog.Show(Title, "Запомненное отражение не прочитано: " + ex.Message);
+                        return;
+                    }
                     RestoreSaved(app, doc, saved, savedPath, window);
                     return;
                 }
@@ -342,7 +353,7 @@ namespace RASv2.BlockMirrorRotation
                     var savedPath = SnapshotFile.PathFor(_context.LocalDataDir, doc);
                     var run = new SavedRun
                     {
-                        Doc = doc.PathName, Title = doc.Title, At = DateTime.Now.Ticks, Build = _context.BuildId, Journal = journal.ToString(),
+                        Doc = doc.PathName, Title = doc.Title, At = DateTime.Now.Ticks, Build = _context.BuildId, Views = p.Snapshot.Views.Count, Journal = journal.ToString(),
                         ShotsDir = p.ShotsDir, Warnings = new Dictionary<string, int>(p.Warnings), Failures = p.Failures.ToList(), Snapshot = p.Snapshot,
                     };
                     SnapshotFile.Save(savedPath, run);
