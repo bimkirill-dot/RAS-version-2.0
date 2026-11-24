@@ -125,6 +125,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                 t.Start();
                 try
                 {
+                    // закреплённое — открепить на время и закрепить снова (24.11.2026, лист 13 Фм-1: закреплённые «Фрагмент …»
+                    // не двигались, и Revit откатил весь вид — оси тоже остались как после отражения)
+                    var pinned = Unpin(state);
                     foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, state, d));
                     foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(tag));
                     foreach (var text in state.Texts) One(view, text.Id, null, () => Text(view, text));
@@ -137,6 +140,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // (13.11.2026: план Фм-1 на листе 5 ушёл за рамку — вид ставился первым, потом оси и размеры)
                     _doc.Regenerate();
                     One(view, state.ViewportId, "видовой экран", () => Viewport(view, state));
+                    foreach (var id in pinned)
+                        if (_doc.GetElement(id) is Element e && !e.Pinned) e.Pinned = true;
+                    if (pinned.Count > 0) _report.Debug.Add($"закреплённые | {view.Name} | откреплено на время и закреплено снова: {pinned.Count}");
                 }
                 catch (Exception ex)
                 {
@@ -154,6 +160,34 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
             _report.Views++;
+        }
+
+        /// <summary>Открепить закреплённое оформление вида и видовой экран; вернуть — что было закреплено.</summary>
+        private List<ElementId> Unpin(ViewState state)
+        {
+            var ids = new List<ElementId>();
+            ids.AddRange(state.Datums.Select(x => x.Id));
+            ids.AddRange(state.Tags.Select(x => x.Id));
+            ids.AddRange(state.Texts.Select(x => x.Id));
+            ids.AddRange(state.Spots.Select(x => x.Id));
+            ids.AddRange(state.Dimensions.Select(x => x.Id));
+            ids.AddRange(state.Others.Select(x => x.Id));
+            if (state.ViewportId != null) ids.Add(state.ViewportId);
+            var pinned = new List<ElementId>();
+            foreach (var id in ids.Distinct())
+            {
+                if (!(_doc.GetElement(id) is Element e) || !e.Pinned) continue;
+                try
+                {
+                    e.Pinned = false;
+                    pinned.Add(id);
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // не открепляется (например, в группе) — пусть останется, как было
+                }
+            }
+            return pinned;
         }
 
         /// <summary>Один элемент: ошибка — строка итога, остальные элементы вида идут дальше.</summary>
