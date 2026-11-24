@@ -728,7 +728,12 @@ namespace RASv2.BlockMirrorRotation.Revit
             var now = text.BaseDirection;
             var axis = view.ViewDirection;
             var angle = Math.Atan2(now.CrossProduct(s.Base).DotProduct(axis), now.DotProduct(s.Base));
-            if (Math.Abs(angle) > Eps) ElementTransformUtils.RotateElement(_doc, text.Id, Line.CreateBound(text.Coord, text.Coord + axis), angle);
+            if (Math.Abs(angle) > Eps)
+            {
+                ElementTransformUtils.RotateElement(_doc, text.Id, Line.CreateBound(text.Coord, text.Coord + axis), angle);
+                // без этого Coord — ещё до поворота (24.11.2026, лист 13: текст встал на ширину левее, правым краем к излому)
+                _doc.Regenerate();
+            }
             // опорная точка (середина по ширине, по высоте — крепление выноски, низ на полке или середина) — в отражённую;
             // запомнено до 24.11.2026 без неё — верхним углом, как прежде
             var mm = 304.8 / Math.Max(1, view.Scale);
@@ -738,8 +743,10 @@ namespace RASv2.BlockMirrorRotation.Revit
             // ним: выноска шла сквозь текст, полки не стало). Текст, полка и излом — той же фигурой, что на листе
             if (leaders.Count > 0 && leaders.Count == s.Ends.Count && s.Ends[0] != null && state.Right != null && state.Up != null)
             {
-                var head = KeepAround(view, state, s.Ends[0], s.Coord);
-                var move = head - text.Coord;
+                // по середине верхнего края, не по Coord: Coord — угол по выравниванию, а Revit при отражении мог его сменить
+                // (24.11.2026, лист 13: текст встал на ширину левее — правым краем к излому)
+                var head = KeepAround(view, state, s.Ends[0], s.Coord + s.Base * s.RefB);
+                var move = head - MidTop(view, text);
                 if (move.GetLength() > Eps) ElementTransformUtils.MoveElement(_doc, text.Id, move);
                 leaders = text.GetLeaders();
                 for (var i = 0; i < leaders.Count; i++)
@@ -748,9 +755,22 @@ namespace RASv2.BlockMirrorRotation.Revit
                     leaders[i].End = Map(s.Ends[i]);
                     if (s.Elbows[i] != null) leaders[i].Elbow = KeepAround(view, state, s.Ends[i], s.Elbows[i]);
                 }
-                var mirrored = s.Ref != null ? (Map(s.Ref) - text.BaseDirection * s.RefB - text.UpDirection * s.RefU - head).GetLength() * mm : 0;
+                _doc.Regenerate();
+                var miss = (MidTop(view, text) - head).GetLength() * mm;
+                if (miss > 0.5)
+                {
+                    // Revit поставил не туда (пересчитал рамку текста по выноске) — ещё раз
+                    ElementTransformUtils.MoveElement(_doc, text.Id, head - MidTop(view, text));
+                    _doc.Regenerate();
+                }
+                var end = text.GetLeaders()[0].End;
+                var was = s.Coord + s.Base * s.RefB - s.Ends[0];
+                var got = MidTop(view, text) - end;
                 _report.Debug.Add($"текст | {view.Name} | {RevitCompat.Value(s.Id)} | «{Short(text.Text)}» | как на листе от острия выноски, " +
-                                  $"выносок {leaders.Count}" + (mirrored > 0.2 ? $"; отражённой опорой встал бы в {mirrored:0.#} мм листа отсюда" : ""));
+                                  $"выносок {leaders.Count}; поворот {angle * 180 / Math.PI:0.#}°, выравнивание {text.HorizontalAlignment}; " +
+                                  $"середина верха от острия: было ({was.DotProduct(state.Right) * mm:0.#}; {was.DotProduct(state.Up) * mm:0.#}), " +
+                                  $"стало ({got.DotProduct(view.RightDirection) * mm:0.#}; {got.DotProduct(view.UpDirection) * mm:0.#}) мм листа" +
+                                  (miss > 0.5 ? $"; с первого раза не встал — {miss:0.#} мм" : ""));
                 _report.Texts++;
                 return;
             }
@@ -796,6 +816,23 @@ namespace RASv2.BlockMirrorRotation.Revit
             _report.Debug.Add($"текст | {view.Name} | {RevitCompat.Value(s.Id)} | «{(text.Text ?? "").Trim()}» | на полке — низом к полке, сдвиг {d * mm:0.#} мм листа");
             if (Math.Abs(d) * mm < 0.2) return;
             ElementTransformUtils.MoveElement(_doc, text.Id, up * d);
+        }
+
+        /// <summary>Середина верхнего края текста — при любом выравнивании (Coord — верхний угол или середина по выравниванию).</summary>
+        private static XYZ MidTop(View view, TextNote text)
+        {
+            double width;
+            try
+            {
+                width = text.Width * Math.Max(1, view.Scale);
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                return text.Coord;
+            }
+            var b = text.HorizontalAlignment == HorizontalTextAlignment.Left ? width / 2
+                : text.HorizontalAlignment == HorizontalTextAlignment.Right ? -width / 2 : 0;
+            return text.Coord + text.BaseDirection * b;
         }
 
         private static string Short(string text)
