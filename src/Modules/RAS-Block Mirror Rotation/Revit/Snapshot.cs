@@ -80,6 +80,15 @@ namespace RASv2.BlockMirrorRotation.Revit
         public bool Shelf;
         public XYZ Center, Up;
         public double Half;
+        /// <summary>
+        /// Опорная точка текста (24.11.2026, лист 13 Фм-1: «Фрагмент …» после отражения повисли под полками выносок — текст
+        /// ставился верхним углом, Coord): по ширине — середина текста, по высоте — где к нему крепится выноска (Leader.Anchor),
+        /// у текста на полке — низ, у прочих — середина. RefB, RefU — от Coord вдоль «вправо» и «вверх» текста, футы модели.
+        /// После отражения в отражённую опорную точку встаёт она же: текст остаётся над полкой и по ту же сторону выноски.
+        /// </summary>
+        public XYZ Ref;
+        public double RefB, RefU;
+        public string RefWhat;
         public List<XYZ> Ends = new List<XYZ>();
         public List<XYZ> Elbows = new List<XYZ>();
     }
@@ -131,6 +140,13 @@ namespace RASv2.BlockMirrorRotation.Revit
         public Dictionary<ElementId, ElementId> Hosts = new Dictionary<ElementId, ElementId>();
         // концы линий разрезов до отражения (по рамке обрезки разреза), в модели — какой конец выступал за чертёж плана
         public Dictionary<ElementId, XYZ[]> SectionEnds = new Dictionary<ElementId, XYZ[]>();
+
+        /// <summary>То же запомненное, но только эти виды (вернуть оформление на отобранных листах).</summary>
+        public Snapshot With(List<ViewState> views) => new Snapshot
+        {
+            Views = views, ModelPoints = ModelPoints, Skipped = Skipped, ModelViews = ModelViews, ModelNames = ModelNames, Hosts = Hosts,
+            SectionEnds = SectionEnds,
+        };
 
         private void Seen(Element e, ElementId view)
         {
@@ -652,13 +668,45 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         private static TextState TextOf(TextNote text, View view, List<Curve> lines)
         {
-            var t = new TextState { Id = text.Id, Coord = text.Coord, Base = text.BaseDirection };
+            var t = new TextState { Id = text.Id, Coord = text.Coord, Base = text.BaseDirection, Up = text.UpDirection };
+            XYZ anchor = null;
             foreach (var leader in text.GetLeaders())
             {
                 t.Ends.Add(leader.End);
                 t.Elbows.Add(Try(() => leader.Elbow));
+                if (anchor == null) anchor = Try(() => leader.Anchor);
             }
             if (t.Ends.Count == 0) Shelf(text, view, lines, t);
+            // опорная точка: ширина и высота текста — в мм листа, на виде — умножить на масштаб
+            var scale = Math.Max(1, view.Scale);
+            double width = 0, height = 0;
+            try
+            {
+                width = text.Width * scale;
+                height = text.Height * scale;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                // размеры не читаются — опора в Coord, как было
+            }
+            t.RefB = text.HorizontalAlignment == HorizontalTextAlignment.Left ? width / 2
+                : text.HorizontalAlignment == HorizontalTextAlignment.Right ? -width / 2 : 0;
+            if (anchor != null)
+            {
+                t.RefU = (anchor - t.Coord).DotProduct(t.Up);
+                t.RefWhat = "выноска";
+            }
+            else if (t.Shelf)
+            {
+                t.RefU = -height;
+                t.RefWhat = "полка";
+            }
+            else
+            {
+                t.RefU = -height / 2;
+                t.RefWhat = "середина";
+            }
+            t.Ref = t.Coord + t.Base * t.RefB + t.Up * t.RefU;
             return t;
         }
 

@@ -5,12 +5,20 @@
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{DynamicResource Bg}" Foreground="{DynamicResource Fg}" FontFamily="Segoe UI" FontSize="13">
     <!-- «Отразить блок» (DECISIONS.md модуля, набросок 11.11.2026; ось отражения — в окне Revit «Отразить проект», не здесь):
-         что будет, галочка «Переименовать оси», «Выполнить» / «Отмена». Кнопки, кисти — общие образцы ядра. -->
+         что сделать (24.11.2026: на время проверки — отразить и запомнить отдельно, вернуть оформление — отдельно, по листам),
+         галочка «Переименовать оси», снимки, «Выполнить» / «Отмена». Кнопки, кисти — общие образцы ядра. -->
     <StackPanel Margin="20,16,20,16">
         <TextBlock Text="Отразить блок" FontSize="15" FontWeight="SemiBold" />
-        <TextBlock x:Name="Info" TextWrapping="Wrap" Margin="0,8,0,0" />
-        <TextBlock TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{DynamicResource Muted}"
-                   Text="Ось отражения выберите в окне Revit «Отразить проект» — оно откроется после «Выполнить». Отменить всё — Ctrl+Z дважды." />
+        <RadioButton x:Name="ModeFull" GroupName="Mode" Content="Отразить и вернуть оформление" Margin="0,10,0,0"
+                     Checked="Mode_Changed" />
+        <RadioButton x:Name="ModeMirror" GroupName="Mode" Margin="0,6,0,0" Checked="Mode_Changed">
+            <TextBlock TextWrapping="Wrap" Text="Только отразить и запомнить оформление — вернуть потом, по листам" />
+        </RadioButton>
+        <RadioButton x:Name="ModeRestore" GroupName="Mode" Margin="0,6,0,0" Checked="Mode_Changed">
+            <TextBlock x:Name="ModeRestoreText" TextWrapping="Wrap" Text="Только вернуть оформление — по запомненному при отражении" />
+        </RadioButton>
+        <TextBlock x:Name="Info" TextWrapping="Wrap" Margin="0,10,0,0" />
+        <TextBlock x:Name="Hint" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{DynamicResource Muted}" />
         <CheckBox x:Name="Rename" IsChecked="True" Margin="0,14,0,0">
             <TextBlock TextWrapping="Wrap"
                        Text="Переименовать оси: вертикальные — цифрами слева направо, горизонтальные — буквами снизу вверх" />

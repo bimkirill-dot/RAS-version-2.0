@@ -46,6 +46,10 @@ namespace RASv2.BlockMirrorRotation
             // снимки листов: какие листы и куда; не нужны — null
             public List<ElementId> ShotSheets;
             public string ShotsDir;
+            public string AfterFolder = "после";
+            public MirrorMode Mode = MirrorMode.Full;
+            // запомненное отражение, по которому возвращается оформление («Только вернуть»)
+            public string SavedPath;
             // предупреждения Revit при отражении: текст → сколько раз (окно предупреждений не показывается)
             public readonly Dictionary<string, int> Warnings = new Dictionary<string, int>();
             // все сообщения Revit (и ошибки) с элементами — показать, где Revit удалил или не отразил
@@ -89,6 +93,37 @@ namespace RASv2.BlockMirrorRotation
                     TaskDialog.Show(Title, "Плагин ещё ждёт команду Revit «Отразить проект», запущенную раньше. Выполните или отмените её окно.");
                     return;
                 }
+                var busy = BusyWorksets(doc, app.Application.Username);
+                if (busy != null)
+                {
+                    TaskDialog.Show(Title, "В файле работают другие: " + busy + ".\nОтражать можно, только когда в файле никто не работает.");
+                    return;
+                }
+                var views = Snapshot.ViewsOnSheets(doc);
+                // запомненное отражение («Только вернуть», 24.11.2026)
+                var savedPath = SnapshotFile.Find(_context.LocalDataDir, doc);
+                SavedRun saved = null;
+                string savedInfo = null;
+                if (savedPath != null)
+                {
+                    try
+                    {
+                        saved = SnapshotFile.Load(savedPath);
+                        savedInfo = $"«{saved.Title}», {new DateTime(saved.At):dd.MM.yyyy HH:mm}, видов {saved.Snapshot?.Views.Count ?? 0}";
+                    }
+                    catch (Exception ex)
+                    {
+                        _context.Log.Error("Отразить блок: запомненное отражение не прочитано — " + savedPath, ex);
+                    }
+                }
+                var window = new MirrorWindow(views.Count, saved?.Snapshot != null ? savedInfo : null);
+                new WindowInteropHelper(window).Owner = app.MainWindowHandle;
+                if (window.ShowDialog() != true) return;
+                if (window.Mode == MirrorMode.RestoreOnly)
+                {
+                    RestoreSaved(app, doc, saved, savedPath, window);
+                    return;
+                }
                 // «Отразить проект» Revit выполняет только на плане: на листе или разрезе переданная команда остаётся в очереди
                 // и не выполняется, а следующий запуск падает «more than one command are posted» (12.11.2026, снимки листов)
                 var mirrorId = RevitCommandId.LookupPostableCommandId(PostableCommand.MirrorProject);
@@ -104,16 +139,6 @@ namespace RASv2.BlockMirrorRotation
                     TaskDialog.Show(Title, "В файле нет ни одного плана — «Отразить проект» Revit выполняет только на плане.");
                     return;
                 }
-                var busy = BusyWorksets(doc, app.Application.Username);
-                if (busy != null)
-                {
-                    TaskDialog.Show(Title, "В файле работают другие: " + busy + ".\nОтражать можно, только когда в файле никто не работает.");
-                    return;
-                }
-                var views = Snapshot.ViewsOnSheets(doc);
-                var window = new MirrorWindow(views.Count);
-                new WindowInteropHelper(window).Owner = app.MainWindowHandle;
-                if (window.ShowDialog() != true) return;
                 // быстрая проверка (13.11.2026: прогон всего блока — 16 минут): оформление — только у видов отобранных листов
                 if (window.OnlyFilteredOn)
                 {
@@ -147,7 +172,7 @@ namespace RASv2.BlockMirrorRotation
                 {
                     var sheets = SheetShots.Sheets(doc, window.ShotsFilterText);
                     shotSheets = sheets.Select(s => s.Id).ToList();
-                    shotsDir = Path.Combine(_context.LocalDataDir, "Снимки", DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss"));
+                    shotsDir = ShotsFolder();
                     if (window.ShotsBeforeOn)
                         shotsLine = Shots(app, doc, shotSheets, Path.Combine(shotsDir, "до"), "Снимки листов до отражения");
                     if (!window.ShotsAfterOn) shotSheets = null;
@@ -155,6 +180,7 @@ namespace RASv2.BlockMirrorRotation
                 var journal = new StringBuilder();
                 journal.AppendLine($"Отразить блок — {doc.Title}, {DateTime.Now:dd.MM.yyyy HH:mm}, {Environment.UserName}, Revit {_context.RevitYear}, сборка {_context.BuildId}");
                 if (window.OnlyFilteredOn) journal.AppendLine($"Быстрая проверка: только виды листов «{window.ShotsFilterText}»");
+                if (window.Mode == MirrorMode.MirrorOnly) journal.AppendLine("Только отразить и запомнить — оформление вернуть потом, по листам");
                 journal.AppendLine($"Запомнено: видов {snapshot.Views.Count}, осей и уровней {snapshot.Views.Sum(v => v.Datums.Count)}, марок {snapshot.Views.Sum(v => v.Tags.Count)}, " +
                                    $"отметок {snapshot.Views.Sum(v => v.Spots.Count)}, размеров {snapshot.Views.Sum(v => v.Dimensions.Count)}, текстов {snapshot.Views.Sum(v => v.Texts.Count)}, " +
                                    $"прочего {snapshot.Views.Sum(v => v.Others.Count)}; точек модели для поиска отражения — {snapshot.ModelPoints.Count}");
@@ -162,7 +188,7 @@ namespace RASv2.BlockMirrorRotation
                 _pending = new Pending
                 {
                     Doc = doc, Snapshot = snapshot, RenameGrids = window.RenameGrids, Posted = DateTime.Now, Journal = journal.ToString(),
-                    ShotSheets = shotSheets, ShotsDir = shotsDir,
+                    ShotSheets = shotSheets, ShotsDir = shotsDir, Mode = window.Mode,
                 };
                 if (!(app.ActiveUIDocument.ActiveView is ViewPlan)) app.ActiveUIDocument.ActiveView = plan;
                 _context.Log.Info("Отразить блок: оформление запомнено (" + doc.Title + "), запускаю «Отразить проект» на виде «" + plan.Name + "»");
@@ -299,13 +325,32 @@ namespace RASv2.BlockMirrorRotation
                 {
                     journal.AppendLine("Модель не отражена — оформление не трогаю.");
                     Save(journal);
-                    TaskDialog.Show(Title, "Отражение отменено — модель и оформление не менялись.");
+                    TaskDialog.Show(Title, p.Mode == MirrorMode.RestoreOnly
+                        ? "Модель не отражена относительно запомненного — вероятно, открыт не тот файл или отражение отменили. Оформление не трогаю."
+                        : "Отражение отменено — модель и оформление не менялись.");
                     return;
                 }
                 if (!map.IsMirror(1e-4) || map.Residual > mm)
                 {
                     Fail(app, journal, "Модель изменилась, но не как отражение целиком (часть элементов сдвинулась иначе) — оформление не восстановлено. " +
                                        "Если это ошибка, отмените (Ctrl+Z) и пришлите разработчику журнал.");
+                    return;
+                }
+
+                if (p.Mode == MirrorMode.MirrorOnly)
+                {
+                    var savedPath = SnapshotFile.PathFor(_context.LocalDataDir, doc);
+                    var run = new SavedRun
+                    {
+                        Doc = doc.PathName, Title = doc.Title, At = DateTime.Now.Ticks, Build = _context.BuildId, Journal = journal.ToString(),
+                        ShotsDir = p.ShotsDir, Warnings = new Dictionary<string, int>(p.Warnings), Failures = p.Failures.ToList(), Snapshot = p.Snapshot,
+                    };
+                    SnapshotFile.Save(savedPath, run);
+                    journal.AppendLine("Только отражено, оформление не возвращалось. Запомненное — " + savedPath);
+                    var log = Save(journal);
+                    _context.Log.Info("Отразить блок: отражено, оформление запомнено — " + savedPath);
+                    TaskDialog.Show(Title, "Модель отражена, оформление запомнено.\n\nСохраните модель. Дальше — «Отразить блок» → «Только вернуть " +
+                                           "оформление» на нужных листах; не понравилось — Ctrl+Z и снова.\n\nЖурнал: " + log);
                     return;
                 }
 
@@ -336,7 +381,7 @@ namespace RASv2.BlockMirrorRotation
                                    $"(на прежнюю сторону листа {report.DimensionsMoved}, из них с элементами по обе стороны или снаружи и не дальше от них {report.DimensionsBoth}, из них снаружи чертежа {report.DimensionsOutside}, отражены вместе с элементами {report.DimensionsMirrored}, " +
                                    $"значения изменились {report.DimensionsChanged}), построено заново {report.DimensionsRebuilt}, текстов {report.Texts}, " +
                                    $"прочее на месте {report.Others}, осей переименовано {report.Renamed}; строк итога {report.Rows.Count + report.RowsDropped}");
-                if (p.ShotSheets != null) journal.AppendLine(Shots(app, doc, p.ShotSheets, Path.Combine(p.ShotsDir, "после"), "Снимки листов после восстановления"));
+                if (p.ShotSheets != null) journal.AppendLine(Shots(app, doc, p.ShotSheets, Path.Combine(p.ShotsDir, p.AfterFolder), "Снимки листов после восстановления"));
                 foreach (var n in report.Notes) journal.AppendLine("  · " + n);
                 foreach (var r in report.Rows) journal.AppendLine($"  {r.Sheet} | {r.View} | {r.Element} | {r.Problem}");
                 if (report.RowsDropped > 0) journal.AppendLine($"  … и ещё {report.RowsDropped} строк — не показаны");
@@ -369,6 +414,56 @@ namespace RASv2.BlockMirrorRotation
                 TaskDialog.Show(Title, "Восстановление оформления прервалось — подробности в журнале плагина («О плагине» → «Показать журнал ошибок»). " +
                                        "Отражение осталось; отменить всё — Ctrl+Z.");
             }
+        }
+
+        private string ShotsFolder() => Path.Combine(_context.LocalDataDir, "Снимки", DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss"));
+
+        /// <summary>
+        /// «Только вернуть оформление» (24.11.2026): по запомненному при отражении — на видах отобранных листов; модель уже
+        /// отражена. Одна группа операций — одно Ctrl+Z, запомненное остаётся — можно снова.
+        /// </summary>
+        private void RestoreSaved(UIApplication app, Document doc, SavedRun saved, string savedPath, MirrorWindow window)
+        {
+            if (saved?.Snapshot == null)
+            {
+                TaskDialog.Show(Title, "Запомненного отражения нет — сначала «Только отразить и запомнить оформление».");
+                return;
+            }
+            var snapshot = saved.Snapshot;
+            var filter = window.ShotsFilterText;
+            if (window.OnlyFilteredOn)
+            {
+                var only = new HashSet<ElementId>(SheetShots.Sheets(doc, filter).SelectMany(s => s.GetAllPlacedViews()));
+                snapshot = snapshot.With(snapshot.Views.Where(v => only.Contains(v.Id)).ToList());
+                if (snapshot.Views.Count == 0)
+                {
+                    TaskDialog.Show(Title, $"На листах «{filter}» нет запомненных видов — проверьте, что написано в поле листов.");
+                    return;
+                }
+            }
+            List<ElementId> shotSheets = null;
+            string shotsDir = null;
+            if (window.ShotsAfterOn)
+            {
+                shotSheets = SheetShots.Sheets(doc, filter ?? "").Select(s => s.Id).ToList();
+                shotsDir = saved.ShotsDir != null && Directory.Exists(saved.ShotsDir) ? saved.ShotsDir : ShotsFolder();
+            }
+            var journal = new StringBuilder();
+            journal.AppendLine($"Отразить блок — только вернуть оформление — {doc.Title}, {DateTime.Now:dd.MM.yyyy HH:mm}, {Environment.UserName}, Revit {_context.RevitYear}, сборка {_context.BuildId}");
+            journal.AppendLine($"По запомненному при отражении: {savedPath} («{saved.Title}», {new DateTime(saved.At):dd.MM.yyyy HH:mm}, сборка {saved.Build})");
+            if (window.OnlyFilteredOn) journal.AppendLine($"Только виды листов «{filter}»: {snapshot.Views.Count} из {saved.Snapshot.Views.Count}");
+            journal.AppendLine("— журнал отражения —");
+            journal.Append(saved.Journal);
+            journal.AppendLine("— конец журнала отражения —");
+            var p = new Pending
+            {
+                Doc = doc, Snapshot = snapshot, RenameGrids = window.RenameGrids, Posted = DateTime.Now, Changed = true, Journal = journal.ToString(),
+                ShotSheets = shotSheets, ShotsDir = shotsDir, AfterFolder = "после " + DateTime.Now.ToString("HH-mm-ss"), Mode = MirrorMode.RestoreOnly,
+                SavedPath = savedPath,
+            };
+            // предупреждения Revit — уже в журнале отражения; что он удалил или не отразил — строками итога
+            p.Failures.AddRange(saved.Failures ?? new List<RevitFailure>());
+            Restore(app, p);
         }
 
         /// <summary>Лист каждой строки итога (номер и имя); строки — по листам, затем по видам.</summary>

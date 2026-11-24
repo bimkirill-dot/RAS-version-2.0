@@ -658,14 +658,28 @@ namespace RASv2.BlockMirrorRotation.Revit
         {
             var text = _doc.GetElement(s.Id) as TextNote;
             if (text == null) return;
-            var target = Map(s.Coord);
-            var shift = target - text.Coord;
-            if (shift.GetLength() > Eps) ElementTransformUtils.MoveElement(_doc, text.Id, shift);
             // направление текста — прежнее (текст читается так же): поворот вокруг направления взгляда вида
             var now = text.BaseDirection;
             var axis = view.ViewDirection;
             var angle = Math.Atan2(now.CrossProduct(s.Base).DotProduct(axis), now.DotProduct(s.Base));
-            if (Math.Abs(angle) > Eps) ElementTransformUtils.RotateElement(_doc, text.Id, Line.CreateBound(target, target + axis), angle);
+            if (Math.Abs(angle) > Eps) ElementTransformUtils.RotateElement(_doc, text.Id, Line.CreateBound(text.Coord, text.Coord + axis), angle);
+            // опорная точка (середина по ширине, по высоте — крепление выноски, низ на полке или середина) — в отражённую;
+            // запомнено до 24.11.2026 без неё — верхним углом, как прежде
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            XYZ target;
+            if (s.Ref != null && s.Up != null)
+            {
+                var b = text.BaseDirection;
+                var u = text.UpDirection;
+                target = Map(s.Ref) - b * s.RefB - u * s.RefU;
+                // где поставил бы прежний способ (верхним углом) — для разбора
+                var old = (Map(s.Coord) - target).GetLength() * mm;
+                _report.Debug.Add($"текст | {view.Name} | {RevitCompat.Value(s.Id)} | «{Short(text.Text)}» | опора — {s.RefWhat}" +
+                                  (old > 0.2 ? $"; верхним углом встал бы в {old:0.#} мм листа отсюда" : ""));
+            }
+            else target = Map(s.Coord);
+            var shift = target - text.Coord;
+            if (shift.GetLength() > Eps) ElementTransformUtils.MoveElement(_doc, text.Id, shift);
             var leaders = text.GetLeaders();
             if (leaders.Count == s.Ends.Count)
                 for (var i = 0; i < leaders.Count; i++)
@@ -673,7 +687,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     leaders[i].End = Map(s.Ends[i]);
                     if (s.Elbows[i] != null) leaders[i].Elbow = Map(s.Elbows[i]);
                 }
-            if (s.Shelf) Shelf(view, text, s);
+            if (s.Shelf && s.Ref == null) Shelf(view, text, s);
             _report.Texts++;
         }
 
@@ -694,6 +708,12 @@ namespace RASv2.BlockMirrorRotation.Revit
             _report.Debug.Add($"текст | {view.Name} | {RevitCompat.Value(s.Id)} | «{(text.Text ?? "").Trim()}» | на полке — низом к полке, сдвиг {d * mm:0.#} мм листа");
             if (Math.Abs(d) * mm < 0.2) return;
             ElementTransformUtils.MoveElement(_doc, text.Id, up * d);
+        }
+
+        private static string Short(string text)
+        {
+            var t = (text ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            return t.Length > 40 ? t.Substring(0, 40) + "…" : t;
         }
 
         // ── высотные отметки: заново ──
