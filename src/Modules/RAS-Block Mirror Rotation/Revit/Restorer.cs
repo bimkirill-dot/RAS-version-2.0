@@ -121,6 +121,16 @@ namespace RASv2.BlockMirrorRotation.Revit
             return a + view.RightDirection * d.DotProduct(v.Right) + view.UpDirection * d.DotProduct(v.Up) + view.ViewDirection * depth;
         }
 
+        /// <summary>Точка «как на листе» относительно другой точки (острия выноски): та — отражённая, эта — с прежним сдвигом по листу.</summary>
+        private XYZ KeepAround(View view, ViewState v, XYZ origin, XYZ p)
+        {
+            if (p == null) return null;
+            var a = Map(origin);
+            var d = p - origin;
+            var depth = (Map(p) - a).DotProduct(view.ViewDirection);
+            return a + view.RightDirection * d.DotProduct(v.Right) + view.UpDirection * d.DotProduct(v.Up) + view.ViewDirection * depth;
+        }
+
         private XYZ MapVector(XYZ v)
         {
             if (v == null) return null;
@@ -152,7 +162,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     var pinned = Unpin(state);
                     foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, state, d));
                     foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(tag));
-                    foreach (var text in state.Texts) One(view, text.Id, null, () => Text(view, text));
+                    foreach (var text in state.Texts) One(view, text.Id, null, () => Text(view, state, text));
                     foreach (var spot in state.Spots) One(view, spot.Id, null, () => Spot(view, state, spot));
                     _kept.Clear();
                     foreach (var dim in state.Dimensions) One(view, dim.Id, null, () => Dimension(view, state, dim));
@@ -710,7 +720,7 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         // ── текст ──
 
-        private void Text(View view, TextState s)
+        private void Text(View view, ViewState state, TextState s)
         {
             var text = _doc.GetElement(s.Id) as TextNote;
             if (text == null) return;
@@ -722,6 +732,28 @@ namespace RASv2.BlockMirrorRotation.Revit
             // опорная точка (середина по ширине, по высоте — крепление выноски, низ на полке или середина) — в отражённую;
             // запомнено до 24.11.2026 без неё — верхним углом, как прежде
             var mm = 304.8 / Math.Max(1, view.Scale);
+            var leaders = text.GetLeaders();
+            // с выносками — как на листе от острия первой выноски, острия — на отражённые элементы (24.11.2026, лист 13 Фм-1:
+            // «Фрагмент …» отражённой опорой — выноска крепится к низу текста, а стена после отражения сверху вниз оказалась над
+            // ним: выноска шла сквозь текст, полки не стало). Текст, полка и излом — той же фигурой, что на листе
+            if (leaders.Count > 0 && leaders.Count == s.Ends.Count && s.Ends[0] != null && state.Right != null && state.Up != null)
+            {
+                var head = KeepAround(view, state, s.Ends[0], s.Coord);
+                var move = head - text.Coord;
+                if (move.GetLength() > Eps) ElementTransformUtils.MoveElement(_doc, text.Id, move);
+                leaders = text.GetLeaders();
+                for (var i = 0; i < leaders.Count; i++)
+                {
+                    if (s.Ends[i] == null) continue;
+                    leaders[i].End = Map(s.Ends[i]);
+                    if (s.Elbows[i] != null) leaders[i].Elbow = KeepAround(view, state, s.Ends[i], s.Elbows[i]);
+                }
+                var mirrored = s.Ref != null ? (Map(s.Ref) - text.BaseDirection * s.RefB - text.UpDirection * s.RefU - head).GetLength() * mm : 0;
+                _report.Debug.Add($"текст | {view.Name} | {RevitCompat.Value(s.Id)} | «{Short(text.Text)}» | как на листе от острия выноски, " +
+                                  $"выносок {leaders.Count}" + (mirrored > 0.2 ? $"; отражённой опорой встал бы в {mirrored:0.#} мм листа отсюда" : ""));
+                _report.Texts++;
+                return;
+            }
             XYZ target;
             if (s.Ref != null && s.Up != null)
             {
@@ -736,7 +768,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             else target = Map(s.Coord);
             var shift = target - text.Coord;
             if (shift.GetLength() > Eps) ElementTransformUtils.MoveElement(_doc, text.Id, shift);
-            var leaders = text.GetLeaders();
+            leaders = text.GetLeaders();
             if (leaders.Count == s.Ends.Count)
                 for (var i = 0; i < leaders.Count; i++)
                 {
