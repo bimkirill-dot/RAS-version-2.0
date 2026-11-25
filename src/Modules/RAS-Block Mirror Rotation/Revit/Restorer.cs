@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Autodesk.Revit.DB;
 using RASv2.BlockMirrorRotation.Logic;
 using RASv2.Core;
@@ -1134,6 +1135,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             else if (Zeros(dim) > Zeros(s.Values)) why = "нулевые сегменты";
             if (why == null)
             {
+                dim = RebarFaces(view, dim, s);
                 Place(view, state, dim, s);
                 CheckValues(view, dim, s);
                 _report.Dimensions++;
@@ -1198,6 +1200,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
             CopyTexts(created, s);
+            // прежние ссылки на грани стержней после отражения — на другие грани (25.11.2026)
+            created = RebarFaces(view, created, s);
             _report.DimensionsRebuilt++;
             if (lost > 0)
                 _report.Add(view, created.Id, "размер " + RevitCompat.Value(created.Id),
@@ -1650,17 +1654,121 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// <summary>Значения размера — те же, что до отражения (порядок цепочки отражение переворачивает); иначе — строка итога.</summary>
         private void CheckValues(View view, Dimension dim, DimensionState s)
         {
-            if (s.Values.Count == 0) return;
+            if (s.Values.Count == 0 || SameValues(dim, s)) return;
+            _report.DimensionsChanged++;
+            _report.Add(view, dim.Id, "размер " + RevitCompat.Value(dim.Id), "значения изменились: было " + Mm(s.Values) + ", стало " + Mm(Values(dim)));
+        }
+
+        private static List<double> Values(Dimension dim)
+        {
             var now = new List<double>();
             if (dim.NumberOfSegments == 0) { if (dim.Value.HasValue) now.Add(dim.Value.Value); }
             else foreach (DimensionSegment seg in dim.Segments) if (seg.Value.HasValue) now.Add(seg.Value.Value);
+            return now;
+        }
+
+        private static bool SameValues(Dimension dim, DimensionState s)
+        {
             var a = s.Values.OrderBy(v => v).ToList();
-            var b = now.OrderBy(v => v).ToList();
+            var b = Values(dim).OrderBy(v => v).ToList();
             // полмиллиметра
             const double tolerance = 0.5 / 304.8;
-            if (a.Count == b.Count && a.Zip(b, (x, y) => Math.Abs(x - y)).All(d => d < tolerance)) return;
-            _report.DimensionsChanged++;
-            _report.Add(view, dim.Id, "размер " + RevitCompat.Value(dim.Id), "значения изменились: было " + Mm(s.Values) + ", стало " + Mm(now));
+            return a.Count == b.Count && a.Zip(b, (x, y) => Math.Abs(x - y)).All(d => d < tolerance);
+        }
+
+        // ссылка на грань стержня: «…:<стержень>:1101000» — одна грань, «…:1102000» — другая (1100000 — ось)
+        private static readonly Regex RebarFace = new Regex(@":110([12])000$");
+
+        /// <summary>
+        /// Размер до грани стержня после отражения — до другой грани (разработчик, 25.11.2026: «привязка слетает к другой грани
+        /// стержня»; лист 14 Фм-1: «90 *» стало «112 *», «110» — «88», разница — диаметр). Грани у стержня Revit нумерует по его
+        /// собственным направлениям, отражение их меняет местами. Значения не те — ссылки на грани стержней меняются на другие
+        /// (1101000 ↔ 1102000), размер строится заново на той же линии; значения сошлись — новый вместо прежнего, нет — как был.
+        /// </summary>
+        private Dimension RebarFaces(View view, Dimension dim, DimensionState s)
+        {
+            if (s.Values.Count == 0 || SameValues(dim, s) || !(dim.Curve is Line line)) return dim;
+            var head = $"грани стержней | {view.Name} | {RevitCompat.Value(dim.Id)} | {Mm(s.Values)} | ";
+            var refs = new ReferenceArray();
+            var swapped = 0;
+            try
+            {
+                foreach (Reference r in dim.References)
+                {
+                    var stable = r.ConvertToStableRepresentation(_doc);
+                    var m = RebarFace.Match(stable);
+                    if (m.Success)
+                    {
+                        stable = stable.Substring(0, m.Index) + (m.Groups[1].Value == "1" ? ":1102000" : ":1101000");
+                        swapped++;
+                    }
+                    refs.Append(Reference.ParseFromStableRepresentation(_doc, stable));
+                }
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                _report.Debug.Add(head + "ссылки не прочитать — " + ex.Message.Split('\n')[0]);
+                return dim;
+            }
+            if (swapped == 0) return dim;
+            var was = Mm(Values(dim));
+            using (var st = new SubTransaction(_doc))
+            {
+                try
+                {
+                    st.Start();
+                    var o = line.Origin;
+                    var d = line.Direction;
+                    var created = Create(view, Line.CreateBound(o - d, o + d), refs, dim.DimensionType);
+                    if (created == null || !SameValues(created, s))
+                    {
+                        var got = created == null ? "не построен" : Mm(Values(created));
+                        st.RollBack();
+                        _report.Debug.Add(head + $"стало {was}; другие грани ({swapped} ссылок) — {got}, не помогло, оставлен");
+                        return dim;
+                    }
+                    CopyTexts(dim, created);
+                    var how = DeleteOld(view, dim, dim.Id);
+                    if (how != null)
+                    {
+                        st.RollBack();
+                        _report.Debug.Add(head + $"прежний не удалить ({how}) — оставлен");
+                        return dim;
+                    }
+                    st.Commit();
+                    _report.DimensionsRebuilt++;
+                    _report.Debug.Add(head + $"стало {was}; ссылки на другие грани ({swapped}) — значения как до отражения, новый {RevitCompat.Value(created.Id)}");
+                    return created;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                {
+                    if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                    _report.Debug.Add(head + "не перестроен — " + ex.Message.Split('\n')[0]);
+                    return _doc.GetElement(dim.Id) as Dimension ?? dim;
+                }
+            }
+        }
+
+        /// <summary>Тексты сегментов (замена значения, префикс, суффикс, над, под) — с размера на размер с теми же ссылками.</summary>
+        private static void CopyTexts(Dimension from, Dimension to)
+        {
+            SegmentText Of(Func<string> o, Func<string> p, Func<string> sf, Func<string> a, Func<string> b) =>
+                new SegmentText { Override = o(), Prefix = p(), Suffix = sf(), Above = a(), Below = b() };
+            if (from.NumberOfSegments == 0)
+            {
+                if (to.NumberOfSegments != 0) return;
+                Apply(Of(() => from.ValueOverride, () => from.Prefix, () => from.Suffix, () => from.Above, () => from.Below),
+                      v => to.ValueOverride = v, v => to.Prefix = v, v => to.Suffix = v, v => to.Above = v, v => to.Below = v);
+                return;
+            }
+            if (from.NumberOfSegments != to.NumberOfSegments) return;
+            for (var i = 0; i < from.NumberOfSegments; i++)
+            {
+                var a = from.Segments.get_Item(i);
+                var b = to.Segments.get_Item(i);
+                Apply(Of(() => a.ValueOverride, () => a.Prefix, () => a.Suffix, () => a.Above, () => a.Below),
+                      v => b.ValueOverride = v, v => b.Prefix = v, v => b.Suffix = v, v => b.Above = v, v => b.Below = v);
+            }
         }
 
         private static string Mm(IEnumerable<double> feet) =>
