@@ -423,8 +423,13 @@ namespace RASv2.BlockMirrorRotation.Revit
             var middle = crop.Transform.OfPoint((crop.Min + crop.Max) / 2).DotProduct(r);
             foreach (var spot in new FilteredElementCollector(_doc, view.Id).OfClass(typeof(SpotDimension)).Cast<SpotDimension>())
             {
-                var b = Box(spot);
+                // габарита у высотной отметки на виде Revit может не дать (прогон 25.11 14:33, лист 16: «-4,300» на марке, а
+                // проверка молчала) — по её точкам: начало, полка, конец выноски, текст (±8 мм листа по ширине, ±2 по высоте)
+                var b = Box(spot) ?? SpotBox(spot, r, u, mm);
                 if (b == null) continue;
+                _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | «{ValueOf(spot)}» | " +
+                                  $"габарит x {b[0] * mm:0.#}…{b[1] * mm:0.#}, y {b[2] * mm:0.#}…{b[3] * mm:0.#} мм листа; концы марок: " +
+                                  string.Join(", ", marks.Select(m => $"x {m[0] * mm:0.#}…{m[1] * mm:0.#}, y {m[2] * mm:0.#}…{m[3] * mm:0.#}")));
                 foreach (var m in marks)
                 {
                     var overlapX = Math.Min(b[1], m[1]) - Math.Max(b[0], m[0]);
@@ -464,6 +469,28 @@ namespace RASv2.BlockMirrorRotation.Revit
                     break;
                 }
             }
+        }
+
+        private static double[] SpotBox(SpotDimension spot, XYZ r, XYZ u, double mm)
+        {
+            var points = new List<XYZ>();
+            foreach (var get in new Func<XYZ>[] { () => spot.Origin, () => spot.LeaderShoulderPosition, () => spot.LeaderEndPosition })
+            {
+                var p = Try(get);
+                if (p != null) points.Add(p);
+            }
+            var text = Try(() => spot.TextPosition);
+            if (text != null)
+            {
+                points.Add(text + r * (8 / mm) + u * (2 / mm));
+                points.Add(text - r * (8 / mm) - u * (2 / mm));
+            }
+            if (points.Count == 0) return null;
+            return new[]
+            {
+                points.Min(p => p.DotProduct(r)), points.Max(p => p.DotProduct(r)),
+                points.Min(p => p.DotProduct(u)), points.Max(p => p.DotProduct(u))
+            };
         }
 
         /// <summary>
@@ -2476,6 +2503,67 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         // ── остальное — проверка ──
 
+        /// <summary>
+        /// Типовая аннотация — для разбора: отражена ли, направления, точка вставки, параметры экземпляра (длины — мм листа,
+        /// углы — градусы) и линии её геометрии на виде (концы — мм листа от точки вставки по осям вида).
+        /// </summary>
+        private string Describe(View view, FamilyInstance fi)
+        {
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var r = view.RightDirection;
+            var u = view.UpDirection;
+            var at = (fi.Location as LocationPoint)?.Point;
+            var sb = new System.Text.StringBuilder();
+            sb.Append($"аннотация | {view.Name} | {RevitCompat.Value(fi.Id)} | {fi.Symbol?.FamilyName}: {fi.Symbol?.Name} | отражена {fi.Mirrored}; " +
+                      $"поворот {((fi.Location as LocationPoint)?.Rotation ?? 0) * 180 / Math.PI:0.#}°; вправо {P(fi.HandOrientation)}, " +
+                      $"вперёд {P(fi.FacingOrientation)}; руки {fi.CanFlipHand}/{fi.CanFlipFacing}; параметры: ");
+            foreach (Parameter p in fi.Parameters)
+            {
+                if (p.IsReadOnly && p.StorageType != StorageType.Double) continue;
+                string v;
+                switch (p.StorageType)
+                {
+                    case StorageType.Double:
+                        var spec = Try2(() => p.Definition.GetDataType());
+                        v = spec == SpecTypeId.Angle ? $"{p.AsDouble() * 180 / Math.PI:0.#}°" :
+                            spec == SpecTypeId.Length ? $"{p.AsDouble() * 304.8:0.#} мм" : $"{p.AsDouble():0.###}";
+                        break;
+                    case StorageType.Integer: v = p.AsInteger().ToString(CultureInfo.InvariantCulture); break;
+                    case StorageType.String: v = "«" + p.AsString() + "»"; break;
+                    default: continue;
+                }
+                sb.Append($"{p.Definition.Name}={v}{(p.IsReadOnly ? " (только чтение)" : "")}; ");
+            }
+            if (at != null)
+            {
+                sb.Append("линии: ");
+                var options = new Options { View = view };
+                void Walk(GeometryElement g, Transform t)
+                {
+                    if (g == null) return;
+                    foreach (var o in g)
+                    {
+                        if (o is GeometryInstance gi) Walk(gi.GetSymbolGeometry(), t.Multiply(gi.Transform));
+                        else if (o is Curve c && c.IsBound)
+                        {
+                            var a = t.OfPoint(c.GetEndPoint(0)) - at;
+                            var b = t.OfPoint(c.GetEndPoint(1)) - at;
+                            sb.Append($"({a.DotProduct(r) * mm:0.#}; {a.DotProduct(u) * mm:0.#})–({b.DotProduct(r) * mm:0.#}; {b.DotProduct(u) * mm:0.#}) ");
+                        }
+                    }
+                }
+                try { Walk(fi.get_Geometry(options), Transform.Identity); }
+                catch (Autodesk.Revit.Exceptions.ApplicationException ex) { sb.Append("не прочитать — " + ex.Message.Split('\n')[0]); }
+            }
+            return sb.ToString();
+        }
+
+        private static ForgeTypeId Try2(Func<ForgeTypeId> get)
+        {
+            try { return get(); }
+            catch (Exception) { return null; }
+        }
+
         private void Other(View view, ViewState state, OtherState s)
         {
             var e = _doc.GetElement(s.Id);
@@ -2508,6 +2596,10 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _report.Debug.Add($"узел | {view.Name} | {RevitCompat.Value(fi.Id)} | {fi.Symbol?.FamilyName}: {fi.Symbol?.Name} | " +
                                       $"{(fi.Location is LocationCurve ? "линия" : fi.Location is LocationPoint ? "точка" : "без места")} | " +
                                       $"отражён {fi.Mirrored} | сторона до {before}, после {after} (0 слева, 1 справа, 2 снизу, 3 сверху, −1 в чертеже)");
+                // как устроено семейство с выноской (25.11.2026, лист 16: «Шаг хомутов» — выноска внутри семейства после
+                // отражения сломалась; разработчик: «чинить выноску») — параметры и линии, в разбор
+                if (fi.Category?.Id.Equals(new ElementId(BuiltInCategory.OST_GenericAnnotation)) == true)
+                    _report.Debug.Add(Describe(view, fi));
             }
             if (off > tolerance)
                 _report.Add(view, s.Id, s.What, "не на месте: сдвиг " + (off * 0.3048 * 1000 / state.Scale).ToString("0.#", CultureInfo.GetCultureInfo("ru-RU")) +
