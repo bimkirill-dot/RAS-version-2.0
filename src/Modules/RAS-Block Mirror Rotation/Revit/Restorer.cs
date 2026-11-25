@@ -430,13 +430,49 @@ namespace RASv2.BlockMirrorRotation.Revit
                                   string.Join(", ", marks.Select(m => $"x {m[0] * mm:0.#}…{m[1] * mm:0.#}, y {m[2] * mm:0.#}…{m[3] * mm:0.#}")));
                 foreach (var m in marks)
                 {
-                    var overlapX = Math.Min(b[1], m[1]) - Math.Max(b[0], m[0]);
                     var overlapY = Math.Min(b[3], m[3]) - Math.Max(b[2], m[2]);
-                    if (overlapX <= 0 || overlapY <= 0) continue;
-                    // не двигать: в прогоне 25.11 15:43 (листы 14–41) сдвиг увёл «-5,700» и другие отметки внутрь чертежа, а
-                    // «-4,300» листа 16 не тронул — габарит отметки по точкам ненадёжен. Только запись в разбор
-                    _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | «{ValueOf(spot)}» | " +
-                                      $"по габариту легла на конец марки (перекрытие {overlapX * mm:0.#} × {overlapY * mm:0.#} мм листа) — не сдвинута");
+                    if (overlapY <= 0) continue;
+                    // зазор до конца марки — 8 мм листа; отметка ближе (лист 16: «-4,300» вплотную к стрелке и цифре «1» марки
+                    // 1-1, зазор 5 мм) — вдоль вида от марки, но не больше чем на 20 мм (прогон 15:43: большие сдвиги уводили
+                    // отметки внутрь чертежа — те, что лежат на марке целиком, не трогаются)
+                    var clear = 8 / mm;
+                    var spotLeft = (b[0] + b[1]) / 2 < (m[0] + m[1]) / 2;
+                    var need = spotLeft ? b[1] + clear - m[0] : m[1] + clear - b[0];
+                    if (need <= 0) continue;
+                    if (need * mm > 20)
+                    {
+                        _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | лежит на конце марки — " +
+                                          $"сдвиг {need * mm:0.#} мм больше 20 — не сдвинута");
+                        break;
+                    }
+                    var move = r * (spotLeft ? -need : need);
+                    var was = ValueOf(spot);
+                    using (var st = new SubTransaction(_doc))
+                    {
+                        try
+                        {
+                            st.Start();
+                            var pinned = spot.Pinned;
+                            if (pinned) spot.Pinned = false;
+                            ElementTransformUtils.MoveElement(_doc, spot.Id, move);
+                            if (pinned) spot.Pinned = true;
+                            _doc.Regenerate();
+                            if (ValueOf(spot) != was)
+                            {
+                                st.RollBack();
+                                _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | сдвиг меняет значение — не сдвинута");
+                                break;
+                            }
+                            st.Commit();
+                            _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | зазор до марки " +
+                                              $"{(8 - need * mm):0.#} мм — отодвинута на {need * mm:0.#} мм");
+                        }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                        {
+                            if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                            _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | не сдвинута — {ex.Message.Split('\n')[0]}");
+                        }
+                    }
                     break;
                 }
             }
@@ -2135,7 +2171,12 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Debug.Add(head + "ссылки не прочитать — " + ex.Message.Split('\n')[0]);
                 return dim;
             }
-            if (swapped == 0)
+            // ссылки на стержни, для которых правило пар граней не сработало (коды вроде «1200000») — тоже в перебор
+            var rebarRefs = 0;
+            foreach (Reference r in refs)
+                try { if (Variants(r.ConvertToStableRepresentation(_doc)).Count > 0) rebarRefs++; }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+            if (swapped == 0 && rebarRefs == 0)
             {
                 _report.Debug.Add(head + $"стало {Mm(Values(dim))}; ссылок на грани стержней нет — не перестроен");
                 return dim;
@@ -2163,6 +2204,15 @@ namespace RASv2.BlockMirrorRotation.Revit
                                               $"ссылок теперь {created?.References.Size.ToString() ?? "—"} из {again.Size}");
                             refs = again;
                         }
+                    }
+                    if (created != null && !SameValues(created, s) && created.References.Size == refs.Size)
+                    {
+                        // обычная замена граней не дала прежних значений — перебор соседних кодов граней по одному стержню
+                        // (25.11.2026, прогон 14–41: коды «1200102», «1110003» — правило пар граней на них не срабатывает)
+                        var found = Search(view, line, dim.DimensionType, refs, s, created, out var tries);
+                        _report.Debug.Add(head + $"перебор граней: попыток {tries}, " +
+                                          (SameValues(found, s) ? "значения сошлись" : $"лучшее {Mm(Values(found))}"));
+                        created = found;
                     }
                     if (created == null || !SameValues(created, s))
                     {
@@ -2236,6 +2286,82 @@ namespace RASv2.BlockMirrorRotation.Revit
                 result.Append(r);
             }
             return result;
+        }
+
+        // код ссылки на стержень — последние семь цифр стабильной записи
+        private static readonly Regex RebarCode = new Regex(@":(\d{7})$");
+
+        /// <summary>Соседние коды грани стержня: две цифры грани ±1, ±2, последняя цифра ±1, вторая цифра 1 ↔ 2.</summary>
+        private static List<string> Variants(string stable)
+        {
+            var m = RebarCode.Match(stable);
+            var result = new List<string>();
+            if (!m.Success || !stable.Contains(":20000")) return result;
+            var c = m.Groups[1].Value;
+            var head = stable.Substring(0, m.Index + 1);
+            var nn = int.Parse(c.Substring(2, 2), CultureInfo.InvariantCulture);
+            foreach (var dn in new[] { 1, -1, 2, -2 })
+                if (nn + dn >= 0 && nn + dn <= 99)
+                    result.Add(head + c.Substring(0, 2) + (nn + dn).ToString("00", CultureInfo.InvariantCulture) + c.Substring(4));
+            var last = c[6] - '0';
+            foreach (var dl in new[] { 1, -1 })
+                if (last + dl >= 0 && last + dl <= 9)
+                    result.Add(head + c.Substring(0, 6) + (last + dl).ToString(CultureInfo.InvariantCulture));
+            if (c[1] == '1' || c[1] == '2') result.Add(head + c[0] + (c[1] == '1' ? '2' : '1') + c.Substring(2));
+            return result.Distinct().Where(v => v != stable).ToList();
+        }
+
+        private static double Error(List<double> now, List<double> was)
+        {
+            if (now.Count != was.Count) return double.MaxValue;
+            var a = now.OrderBy(v => v).ToList();
+            var b = was.OrderBy(v => v).ToList();
+            return a.Zip(b, (x, y) => Math.Abs(x - y)).Sum();
+        }
+
+        /// <summary>
+        /// Перебор: по одной ссылке на стержень — соседние коды (Variants); размер строится заново, лучший по расхождению
+        /// значений с прежними оставляется (каждый пробный удаляется). Не больше 80 попыток.
+        /// </summary>
+        private Dimension Search(View view, Line line, DimensionType type, ReferenceArray refs, DimensionState s, Dimension created, out int tries)
+        {
+            tries = 0;
+            var list = new List<Reference>();
+            foreach (Reference r in refs) list.Add(r);
+            var best = created;
+            var bestError = Error(Values(created), s.Values);
+            var o = line.Origin;
+            var d = line.Direction;
+            for (var i = 0; i < list.Count && bestError > 0.5 / 304.8 && tries < 80; i++)
+            {
+                string stable;
+                try { stable = list[i].ConvertToStableRepresentation(_doc); }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
+                foreach (var alt in Variants(stable))
+                {
+                    if (tries >= 80) break;
+                    Reference ar;
+                    try { ar = Reference.ParseFromStableRepresentation(_doc, alt); }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
+                    var trial = new ReferenceArray();
+                    for (var j = 0; j < list.Count; j++) trial.Append(j == i ? ar : list[j]);
+                    Dimension test = null;
+                    tries++;
+                    try { test = Create(view, Line.CreateBound(o - d, o + d), trial, type); }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { test = null; }
+                    if (test == null) continue;
+                    var e = test.References.Size == list.Count ? Error(Values(test), s.Values) : double.MaxValue;
+                    if (e < bestError)
+                    {
+                        _doc.Delete(best.Id);
+                        best = test;
+                        bestError = e;
+                        list[i] = ar;
+                    }
+                    else _doc.Delete(test.Id);
+                }
+            }
+            return best;
         }
 
         /// <summary>Какие ссылки Revit не взял в новый размер — для разбора: стабильная запись, категория и имя элемента.</summary>
