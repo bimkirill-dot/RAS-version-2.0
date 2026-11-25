@@ -1697,11 +1697,14 @@ namespace RASv2.BlockMirrorRotation.Revit
                 {
                     var stable = r.ConvertToStableRepresentation(_doc);
                     var m = RebarFace.Match(stable);
-                    if (m.Success)
+                    if (!m.Success)
                     {
-                        stable = stable.Substring(0, m.Index) + (m.Groups[1].Value == "1" ? ":1102000" : ":1101000");
-                        swapped++;
+                        // как есть: ось, пересобранная из текста, у нового размера пропадала (25.11.2026, лист 14 — без «200» у оси)
+                        refs.Append(r);
+                        continue;
                     }
+                    stable = stable.Substring(0, m.Index) + (m.Groups[1].Value == "1" ? ":1102000" : ":1101000");
+                    swapped++;
                     refs.Append(Reference.ParseFromStableRepresentation(_doc, stable));
                 }
             }
@@ -1722,7 +1725,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     var created = Create(view, Line.CreateBound(o - d, o + d), refs, dim.DimensionType);
                     if (created == null || !SameValues(created, s))
                     {
-                        var got = created == null ? "не построен" : Mm(Values(created));
+                        var got = created == null ? "не построен" : Mm(Values(created)) + $" (ссылок {refs.Size} → {created.References.Size})";
                         st.RollBack();
                         _report.Debug.Add(head + $"стало {was}; другие грани ({swapped} ссылок) — {got}, не помогло, оставлен");
                         return dim;
