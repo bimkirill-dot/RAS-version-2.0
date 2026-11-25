@@ -2156,6 +2156,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _report.Debug.Add(head + $"надписи сегментов — на места прежнего размера: {moved}" +
                                       (middle >= 0 ? $", посередине сегмента, как до отражения: {middle} (середины в парах расходятся до {Worst:0.#} мм модели)" : ""));
                     var how = DeleteOld(view, dim, dim.Id);
+                    // после удаления прежнего и пересчёта Revit может сдвинуть расставленные надписи (25.11.2026, лист 14: те же
+                    // 59 надписей на те же места — в 14:43 встали, в 15:20 ушли вниз на длинных выносках) — сверить и вернуть
+                    if (how == null) Hold(view, created, head);
                     if (how != null)
                     {
                         st.RollBack();
@@ -2412,6 +2415,49 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
             return moved;
+        }
+
+        /// <summary>
+        /// Надписи сегментов — там, куда поставлены: запомнить, пересчитать (Regenerate), сдвинутые Revit (больше 0,3 мм листа) —
+        /// вернуть, до двух раз; что не вернулось — в разбор.
+        /// </summary>
+        private void Hold(View view, Dimension dim, string head)
+        {
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var segments = new List<DimensionSegment>();
+            if (dim.NumberOfSegments > 0) foreach (DimensionSegment seg in dim.Segments) segments.Add(seg);
+            var want = segments.Select(g => new[] { Try(() => g.TextPosition), Try(() => g.LeaderEndPosition) }).ToList();
+            var fixedCount = 0;
+            var left = 0;
+            for (var pass = 0; pass < 3; pass++)
+            {
+                _doc.Regenerate();
+                var off = new List<int>();
+                for (var i = 0; i < segments.Count; i++)
+                {
+                    var now = Try(() => segments[i].TextPosition);
+                    if (want[i][0] != null && now != null && now.DistanceTo(want[i][0]) * mm > 0.3) off.Add(i);
+                }
+                left = off.Count;
+                if (off.Count == 0 || pass == 2) break;
+                foreach (var i in off)
+                {
+                    try
+                    {
+                        segments[i].TextPosition = want[i][0];
+                        if (want[i][1] != null)
+                            try { segments[i].LeaderEndPosition = want[i][1]; }
+                            catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                        fixedCount++;
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException)
+                    {
+                        // не двигается — останется в «не вернулось»
+                    }
+                }
+            }
+            if (fixedCount > 0 || left > 0)
+                _report.Debug.Add(head + $"после пересчёта Revit сдвинул надписи — возвращено {fixedCount}" + (left > 0 ? $", не вернулось {left}" : ""));
         }
 
         private static XYZ Try(Func<XYZ> get)
