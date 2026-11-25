@@ -1474,6 +1474,55 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
         }
 
+        /// <summary>
+        /// Размер, отражённый вместе с элементами поперёк своей линии (вертикальный на разрезе при отражении по ширине листа):
+        /// Revit оставляет надпись с прежней стороны линии, а чертёж вокруг отражён — надпись ложится туда, где теперь марки
+        /// (25.11.2026, лист 14 Фм-1: «5;6» на «2080», «1;2» на «1120»). Надписи (и концы выносок) — зеркально через линию.
+        /// Только на разрезах и фасадах. Сколько перенесено.
+        /// </summary>
+        private int ReflectTexts(Dimension dim, Line line, View view)
+        {
+            var across = view.ViewDirection.CrossProduct(line.Direction);
+            if (across.GetLength() < Eps) return 0;
+            across = across.Normalize();
+            // отражение меняет сторону поперёк линии — только тогда
+            if (MapVector(across).DotProduct(across) > -0.5) return 0;
+            var o = line.Origin;
+            var moved = 0;
+            void One(Func<XYZ> getText, Action<XYZ> setText, Func<XYZ> getLeader, Action<XYZ> setLeader)
+            {
+                var t = Try(getText);
+                if (t == null) return;
+                var d = (t - o).DotProduct(across);
+                if (Math.Abs(d) < 1e-4) return;
+                var leader = Try(getLeader);
+                try
+                {
+                    setText(t - across * (2 * d));
+                    moved++;
+                    if (leader != null)
+                    {
+                        var dl = (leader - o).DotProduct(across);
+                        try { setLeader(leader - across * (2 * dl)); }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                    }
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // надпись не двигается — как поставил Revit
+                }
+            }
+            if (dim.NumberOfSegments == 0)
+                One(() => dim.TextPosition, p => dim.TextPosition = p, () => dim.LeaderEndPosition, p => dim.LeaderEndPosition = p);
+            else
+                foreach (DimensionSegment seg in dim.Segments)
+                {
+                    var g = seg;
+                    One(() => g.TextPosition, p => g.TextPosition = p, () => g.LeaderEndPosition, p => g.LeaderEndPosition = p);
+                }
+            return moved;
+        }
+
         /// <summary>Решение размера, как в Place, без движения: как на листе (true), отражён (false), на месте или не понять — null.</summary>
         private bool? Decide(View view, ViewState state, Dimension dim, DimensionState s, out bool datum)
         {
@@ -1580,7 +1629,9 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (!own)
             {
                 _report.DimensionsMirrored++;
-                _report.Debug.Add(head + info + " — отражён вместе с элементами");
+                var reflected = view is ViewPlan ? 0 : ReflectTexts(dim, line, view);
+                _report.Debug.Add(head + info + " — отражён вместе с элементами" +
+                                  (reflected > 0 ? $"; надписи — на другую сторону линии: {reflected}" : ""));
                 return;
             }
             // размер аннотации нескольких стержней («100 / 200×9», 19.11.2026) принадлежит ей — Revit ставит его обратно;
