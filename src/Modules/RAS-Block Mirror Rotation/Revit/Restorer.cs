@@ -167,6 +167,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     foreach (var text in state.Texts) One(view, text.Id, null, () => Text(view, state, text));
                     foreach (var spot in state.Spots) One(view, spot.Id, null, () => Spot(view, state, spot));
                     _kept.Clear();
+                    SideVotes(view, state);
                     foreach (var dim in state.Dimensions) One(view, dim.Id, null, () => Dimension(view, state, dim));
                     foreach (var tag in state.Tags) One(view, tag.Id, null, () => Clear(view, state, tag));
                     foreach (var other in state.Others) Other(view, state, other);
@@ -376,10 +377,92 @@ namespace RASv2.BlockMirrorRotation.Revit
                     if (Math.Abs(off) < 15) continue;
                     KeepMark(view, state, viewer, section, head, off, Off);
                 }
+                SpotsOffMarks(view);
             }
             catch (Autodesk.Revit.Exceptions.ApplicationException ex)
             {
                 _report.Debug.Add($"марка на разрезе | {view.Name} | не разобрана — {ex.Message.Split('\n')[0]}");
+            }
+        }
+
+        /// <summary>
+        /// Высотная отметка, легшая на марку разреза (25.11.2026, лист 16 Фм-1: «-4,300» отражена вместе со стеной к правой
+        /// марке 1-1, у которой цифра — снаружи стрелки: «-4,3001»), — вдоль вида от марки внутрь вида, на перекрытие и 2 мм
+        /// листа. Отметка показывает высоту — по ширине вида её значение не меняется; поменялось — откат.
+        /// </summary>
+        private void SpotsOffMarks(View view)
+        {
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var r = view.RightDirection;
+            var u = view.UpDirection;
+            double[] Box(Element e)
+            {
+                var b = e.get_BoundingBox(view);
+                if (b == null) return null;
+                var xs = new List<double>();
+                var ys = new List<double>();
+                for (var k = 0; k < 8; k++)
+                {
+                    var p = b.Transform.OfPoint(new XYZ((k & 1) == 0 ? b.Min.X : b.Max.X, (k & 2) == 0 ? b.Min.Y : b.Max.Y, (k & 4) == 0 ? b.Min.Z : b.Max.Z));
+                    xs.Add(p.DotProduct(r));
+                    ys.Add(p.DotProduct(u));
+                }
+                return new[] { xs.Min(), xs.Max(), ys.Min(), ys.Max() };
+            }
+            // у марки — только концы (стрелка, полка и цифра, 12 мм листа): её линия идёт через весь вид
+            var head = 12 / mm;
+            var marks = new FilteredElementCollector(_doc, view.Id).OfCategory(BuiltInCategory.OST_Viewers).WhereElementIsNotElementType()
+                .Select(Box).Where(b => b != null)
+                .SelectMany(b => b[1] - b[0] <= 2 * head ? new[] { b } : new[]
+                {
+                    new[] { b[0], b[0] + head, b[2], b[3] },
+                    new[] { b[1] - head, b[1], b[2], b[3] }
+                }).ToList();
+            if (marks.Count == 0) return;
+            var crop = view.CropBox;
+            var middle = crop.Transform.OfPoint((crop.Min + crop.Max) / 2).DotProduct(r);
+            foreach (var spot in new FilteredElementCollector(_doc, view.Id).OfClass(typeof(SpotDimension)).Cast<SpotDimension>())
+            {
+                var b = Box(spot);
+                if (b == null) continue;
+                foreach (var m in marks)
+                {
+                    var overlapX = Math.Min(b[1], m[1]) - Math.Max(b[0], m[0]);
+                    var overlapY = Math.Min(b[3], m[3]) - Math.Max(b[2], m[2]);
+                    if (overlapX <= 0 || overlapY <= 0) continue;
+                    // внутрь вида: марка — у края, отметку — к середине
+                    var toMiddle = (b[0] + b[1]) / 2 < middle ? 1 : -1;
+                    var dx = toMiddle > 0 ? m[1] - b[0] : b[1] - m[0];
+                    var move = r * (toMiddle * (dx + 2 / mm));
+                    var was = ValueOf(spot);
+                    using (var st = new SubTransaction(_doc))
+                    {
+                        try
+                        {
+                            st.Start();
+                            var pinned = spot.Pinned;
+                            if (pinned) spot.Pinned = false;
+                            ElementTransformUtils.MoveElement(_doc, spot.Id, move);
+                            if (pinned) spot.Pinned = true;
+                            _doc.Regenerate();
+                            var now = ValueOf(spot);
+                            if (now != was)
+                            {
+                                st.RollBack();
+                                _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | «{was}» | сдвиг меняет значение («{now}») — оставлена");
+                                break;
+                            }
+                            st.Commit();
+                            _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | «{was}» | легла на марку — сдвинута на {move.GetLength() * mm:0.#} мм листа к середине вида");
+                        }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                        {
+                            if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                            _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | не сдвинута — {ex.Message.Split('\n')[0]}");
+                        }
+                    }
+                    break;
+                }
             }
         }
 
@@ -1355,6 +1438,75 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Размерная линия — как на листе: с той же стороны чертежа, что до отражения (разработчик, 13.11.2026: «везде как на
         /// листе» — цепочки плана Фм-1 ушли наверх); сдвиг только поперёк линии.
         /// </summary>
+        // решение ряда цепочек с одной стороны чертежа: размер (запомненный Id) → как на листе (true) или отражён (false)
+        private readonly Dictionary<ElementId, bool> _sideKeep = new Dictionary<ElementId, bool>();
+
+        /// <summary>
+        /// До размеров вида: решение каждого размера снаружи чертежа (как в Place, без движения), ряды — по стороне чертежа и
+        /// направлению (параллельные), решение ряда — большинством (поровну — отражён, как Revit); размеры с решением не как у
+        /// ряда — в _sideKeep. Размеры по осям (больше половины ссылок — оси и уровни) не голосуют и не меняются.
+        /// </summary>
+        private void SideVotes(View view, ViewState state)
+        {
+            _sideKeep.Clear();
+            if (state.Model == null || state.Anchor == null || state.Right == null || state.Up == null) return;
+            var votes = new List<Tuple<ElementId, int, int, bool>>();
+            foreach (var s in state.Dimensions)
+            {
+                if (!(_doc.GetElement(s.Id) is Dimension dim) || s.Direction == null) continue;
+                var keep = Decide(view, state, dim, s, out var datum);
+                if (keep == null || datum) continue;
+                var side = SideBefore(state, s.LinePoint ?? s.Origin);
+                if (side < 0) continue;
+                var axis = Math.Abs(s.Direction.DotProduct(state.Up)) > 0.9 ? 1 : Math.Abs(s.Direction.DotProduct(state.Right)) > 0.9 ? 0 : -1;
+                if (axis < 0) continue;
+                votes.Add(Tuple.Create(s.Id, side, axis, keep.Value));
+            }
+            foreach (var row in votes.GroupBy(v => v.Item2 * 10 + v.Item3))
+            {
+                var list = row.ToList();
+                var kept = list.Count(v => v.Item4);
+                if (kept == 0 || kept == list.Count) continue;
+                var rowKeep = kept * 2 > list.Count;
+                foreach (var v in list) if (v.Item4 != rowKeep) _sideKeep[v.Item1] = rowKeep;
+                _report.Debug.Add($"ряд размеров | {view.Name} | сторона {list[0].Item2}, {(list[0].Item3 == 1 ? "вертикальные" : "горизонтальные")} | " +
+                                  $"как на листе {kept} из {list.Count} — ряд {(rowKeep ? "как на листе" : "отражён")}");
+            }
+        }
+
+        /// <summary>Решение размера, как в Place, без движения: как на листе (true), отражён (false), на месте или не понять — null.</summary>
+        private bool? Decide(View view, ViewState state, Dimension dim, DimensionState s, out bool datum)
+        {
+            datum = false;
+            if (s.Origin == null || !(dim.Curve is Line line)) return null;
+            var origin = Snapshot.Origin(dim);
+            var along = line.Direction;
+            var normal = view.ViewDirection;
+            XYZ Across(XYZ v)
+            {
+                var r = v - along * v.DotProduct(along);
+                return r - normal * r.DotProduct(normal);
+            }
+            var shift = Across(Keep(view, state, s.LinePoint ?? s.Origin) - (s.LinePoint != null ? line.Origin : origin));
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            if (shift.GetLength() * mm < 0.2) return null;
+            var datums = Datums(dim.References, out var total);
+            if (datums * 2 > total)
+            {
+                datum = true;
+                return true;
+            }
+            var outside = Outside(state, s);
+            var across = view.ViewDirection.CrossProduct(along);
+            if (across.GetLength() <= Eps) return false;
+            across = across.Normalize();
+            var reachMirrored = Reach(view, dim, across, line.Origin, out var counted);
+            var reachKept = Reach(view, dim, across, line.Origin + shift, out _);
+            var both = counted * 2 > total && reachMirrored * mm < 0.5 && reachKept * mm < 0.5;
+            var closer = !both && outside && counted * 2 > total && reachKept * mm <= reachMirrored * mm + 0.5;
+            return both || closer;
+        }
+
         private void Place(View view, ViewState state, Dimension dim, DimensionState s)
         {
             var head = $"размер | {view.Name} | {RevitCompat.Value(dim.Id)} | {Mm(s.Values)} | ";
@@ -1416,7 +1568,16 @@ namespace RASv2.BlockMirrorRotation.Revit
                     closer = !both && outside && counted * 2 > total && reachKept * mm <= reachMirrored * mm + 0.5;
                 }
             }
-            if (datums * 2 <= total && !both && !closer)
+            // цепочки с одной стороны чертежа — заодно (25.11.2026, лист 16 Фм-1: из пяти вертикальных цепочек две остались, три
+            // отразились — левая «50 / 100x13» пришла на оставшиеся слева «1400»): решение ряда — по большинству (SideVotes)
+            var own = !(datums * 2 <= total && !both && !closer);
+            if (_sideKeep.TryGetValue(s.Id, out var rowKeep) && rowKeep != own)
+            {
+                info += rowKeep ? "; ряд с этой стороны чертежа — как на листе (большинство)" : "; ряд с этой стороны чертежа отражён (большинство)";
+                own = rowKeep;
+                both = closer = false;
+            }
+            if (!own)
             {
                 _report.DimensionsMirrored++;
                 _report.Debug.Add(head + info + " — отражён вместе с элементами");
