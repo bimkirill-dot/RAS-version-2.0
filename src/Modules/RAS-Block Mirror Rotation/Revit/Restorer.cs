@@ -1855,7 +1855,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                     CopyTexts(dim, created);
                     var moved = Positions(created, s);
                     if (moved >= 0)
-                        _report.Debug.Add(head + $"надписи сегментов — как до отражения, отражённые с чертежом: {moved}");
+                        _report.Debug.Add(head + $"надписи сегментов — как до отражения, отражённые с чертежом: {moved}; " +
+                                          $"середины сегментов в парах расходятся до {Worst:0.#} мм модели");
                     else
                     {
                         moved = CopyPositions(dim, created);
@@ -1992,19 +1993,27 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// надписи, когда меняются значения). Сегменты — по порядку, с той стороны цепочки, где отражённое начало прежнего.
         /// −1 — до отражения не запомнены (файл прежней сборки).
         /// </summary>
+        // наибольшее расхождение середин сегментов в паре при последней расстановке надписей, мм модели — для разбора
+        private double Worst;
+
         private int Positions(Dimension created, DimensionState s)
         {
             var now = new List<DimensionSegment>();
             foreach (DimensionSegment seg in created.Segments) now.Add(seg);
             var n = now.Count;
             if (n == 0 || s.Texts.Count != n || s.Texts.Any(t => t.Origin == null || t.Text == null)) return -1;
-            var first = Map(s.Texts[0].Origin);
-            var last = Map(s.Texts[n - 1].Origin);
-            var reversed = now[0].Origin.DistanceTo(last) < now[0].Origin.DistanceTo(first);
+            // пара — по середине: значения нового размера те же, что до отражения, — середина его сегмента и есть отражённая
+            // середина прежнего (по порядку не годится: сегменты нового размера Revit нумерует по-своему — прогон 25.11 12:23,
+            // лист 14: надписи получили сдвиги чужих сегментов, ушли под линию на длинных выносках)
+            var mapped = s.Texts.Select(t => Map(t.Origin)).ToList();
             var moved = 0;
+            Worst = 0;
             for (var i = 0; i < n; i++)
             {
-                var was = s.Texts[reversed ? n - 1 - i : i];
+                var o = now[i].Origin;
+                var j = Enumerable.Range(0, n).OrderBy(k => mapped[k].DistanceTo(o)).First();
+                Worst = Math.Max(Worst, mapped[j].DistanceTo(o) * 304.8);
+                var was = s.Texts[j];
                 var shift = Map(was.Text) - Map(was.Origin);
                 try
                 {
