@@ -1523,7 +1523,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // надпись не двигается — как поставил Revit
                 }
             }
-            if (moved > 0) Hold(view, dim, head);
+            // без сверки с пересчётом (Hold): Regenerate посреди вида перепривязывал вертикальные размеры — «940 / 860 / 1400» стал
+            // «940 / 2260 / 6000» (прогон 25.11 16:40, листы 21–22)
             return moved;
         }
 
@@ -2300,10 +2301,25 @@ namespace RASv2.BlockMirrorRotation.Revit
             foreach (DimensionSegment seg in to.Segments) now.Add(seg);
             if (old.Count != now.Count || old.Count == 0) return moved;
             var n = old.Count;
-            var reversed = now[0].Origin.DistanceTo(old[n - 1].Origin) < now[0].Origin.DistanceTo(old[0].Origin);
+            // пары — по месту: ближайшие середины, каждый прежний — один раз (по порядку не годится: Revit нумерует сегменты
+            // нового размера то так, то наоборот, то вперемешку — прогоны 25.11 15:20 и 16:40, лист 14: надписи «лесенкой» вниз)
+            var match = new int[n];
+            for (var i = 0; i < n; i++) match[i] = -1;
+            var takenOld = new bool[n];
+            var pairs = new List<Tuple<double, int, int>>();
+            for (var i = 0; i < n; i++)
+                for (var j = 0; j < n; j++)
+                    pairs.Add(Tuple.Create(now[i].Origin.DistanceTo(old[j].Origin), i, j));
+            foreach (var t in pairs.OrderBy(t => t.Item1))
+            {
+                if (match[t.Item2] >= 0 || takenOld[t.Item3]) continue;
+                match[t.Item2] = t.Item3;
+                takenOld[t.Item3] = true;
+            }
             for (var i = 0; i < n; i++)
             {
-                var pair = old[reversed ? n - 1 - i : i];
+                if (match[i] < 0) continue;
+                var pair = old[match[i]];
                 var target = now[i];
                 // значение у прежнего (отражённого Revit) другое — грань стержня сменилась, и Revit сбросил её надпись на линию
                 if (Math.Abs((pair.Value ?? 0) - (target.Value ?? 0)) > 0.5 / 304.8) changed.Add(i);
