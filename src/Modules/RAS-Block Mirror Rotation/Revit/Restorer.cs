@@ -405,6 +405,26 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _doc.Regenerate();
                     ElementTransformUtils.MoveElement(_doc, viewer.Id, -step);
                     if (pinned) viewer.Pinned = true;
+                }),
+                new KeyValuePair<string, Action>("рамка шире на 1 мм и обратно", () =>
+                {
+                    var box = section.CropBox;
+                    var wide = section.CropBox;
+                    wide.Max = new XYZ(wide.Max.X + 1 / 304.8, wide.Max.Y, wide.Max.Z);
+                    section.CropBox = wide;
+                    _doc.Regenerate();
+                    section.CropBox = box;
+                }),
+                new KeyValuePair<string, Action>("марка сдвинута к рамке, рамка — на место", () =>
+                {
+                    // марку — на расхождение к рамке (вместе с ней Revit двигает и рамку), затем рамку — как была
+                    var box = section.CropBox;
+                    var pinned = viewer.Pinned;
+                    if (pinned) viewer.Pinned = false;
+                    ElementTransformUtils.MoveElement(_doc, viewer.Id, view.RightDirection * (-off * Math.Max(1, view.Scale) / 304.8));
+                    _doc.Regenerate();
+                    section.CropBox = box;
+                    if (pinned) viewer.Pinned = true;
                 })
             };
             var ends = Snapshot.SectionEndsOf(section);
@@ -1800,7 +1820,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                     var created = Create(view, Line.CreateBound(o - d, o + d), refs, dim.DimensionType);
                     if (created == null || !SameValues(created, s))
                     {
-                        var got = created == null ? "не построен" : Mm(Values(created)) + $" (ссылок {refs.Size} → {created.References.Size})";
+                        var got = created == null ? "не построен" : Mm(Values(created)) + $" (ссылок {refs.Size} → {created.References.Size}" +
+                                  Lost(refs, created) + ")";
                         st.RollBack();
                         _report.Debug.Add(head + $"стало {was}; другие грани ({swapped} ссылок) — {got}, не помогло, оставлен");
                         return dim;
@@ -1824,6 +1845,29 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _report.Debug.Add(head + "не перестроен — " + ex.Message.Split('\n')[0]);
                     return _doc.GetElement(dim.Id) as Dimension ?? dim;
                 }
+            }
+        }
+
+        /// <summary>Какие ссылки Revit не взял в новый размер — для разбора: стабильная запись, категория и имя элемента.</summary>
+        private string Lost(ReferenceArray refs, Dimension created)
+        {
+            try
+            {
+                var kept = new HashSet<string>();
+                foreach (Reference r in created.References) kept.Add(r.ConvertToStableRepresentation(_doc));
+                var lost = new List<string>();
+                foreach (Reference r in refs)
+                {
+                    var stable = r.ConvertToStableRepresentation(_doc);
+                    if (kept.Contains(stable)) continue;
+                    var e = _doc.GetElement(r.ElementId);
+                    lost.Add($"{stable} — {e?.Category?.Name ?? "—"} «{e?.Name}» {RevitCompat.Value(r.ElementId)}");
+                }
+                return lost.Count == 0 ? "" : "; не взяты: " + string.Join("; ", lost);
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                return "; не взятые не прочитать — " + ex.Message.Split('\n')[0];
             }
         }
 
