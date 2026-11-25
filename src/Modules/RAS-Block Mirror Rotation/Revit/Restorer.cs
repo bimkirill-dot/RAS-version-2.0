@@ -1837,6 +1837,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                         return dim;
                     }
                     CopyTexts(dim, created);
+                    var moved = CopyPositions(dim, created);
+                    _report.Debug.Add(head + $"надписи сегментов — на места прежнего размера: {moved}");
                     var how = DeleteOld(view, dim, dim.Id);
                     if (how != null)
                     {
@@ -1909,6 +1911,62 @@ namespace RASv2.BlockMirrorRotation.Revit
             catch (Autodesk.Revit.Exceptions.ApplicationException ex)
             {
                 return "; не взятые не прочитать — " + ex.Message.Split('\n')[0];
+            }
+        }
+
+        /// <summary>
+        /// Места надписей и концы их выносок — с прежнего размера на новый (25.11.2026, лист 14: у перестроенного размера все
+        /// надписи легли на линию друг на друга, у прежнего «90 *» стояли на выносках). Сегменты — по ближайшей середине: ссылки
+        /// те же, грань стержня сменилась — середина сдвинулась на полдиаметра. Сколько поставлено.
+        /// </summary>
+        private static int CopyPositions(Dimension from, Dimension to)
+        {
+            var moved = 0;
+            void Copy(Func<XYZ> getText, Action<XYZ> setText, Func<XYZ> getLeader, Action<XYZ> setLeader)
+            {
+                try
+                {
+                    var leader = Try(getLeader);
+                    setText(getText());
+                    moved++;
+                    // конец выноски — после надписи: без вынесенной надписи выноски нет
+                    if (leader != null)
+                        try { setLeader(leader); }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // надпись не двигается (Revit не даёт) — как поставил Revit
+                }
+            }
+            if (from.NumberOfSegments == 0 || to.NumberOfSegments == 0)
+            {
+                if (from.NumberOfSegments == 0 && to.NumberOfSegments == 0)
+                    Copy(() => from.TextPosition, p => to.TextPosition = p, () => from.LeaderEndPosition, p => to.LeaderEndPosition = p);
+                return moved;
+            }
+            var old = new List<DimensionSegment>();
+            foreach (DimensionSegment seg in from.Segments) old.Add(seg);
+            foreach (DimensionSegment seg in to.Segments)
+            {
+                var o = seg.Origin;
+                var pair = old.OrderBy(x => x.Origin.DistanceTo(o)).FirstOrDefault();
+                if (pair == null) continue;
+                var target = seg;
+                Copy(() => pair.TextPosition, p => target.TextPosition = p, () => pair.LeaderEndPosition, p => target.LeaderEndPosition = p);
+            }
+            return moved;
+        }
+
+        private static XYZ Try(Func<XYZ> get)
+        {
+            try
+            {
+                return get();
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                return null;
             }
         }
 
