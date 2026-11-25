@@ -1766,14 +1766,28 @@ namespace RASv2.BlockMirrorRotation.Revit
             return a.Count == b.Count && a.Zip(b, (x, y) => Math.Abs(x - y)).All(d => d < tolerance);
         }
 
-        // ссылка на грань стержня: «…:<стержень>:1101000» — одна грань, «…:1102000» — другая (1100000 — ось)
-        private static readonly Regex RebarFace = new Regex(@":110([12])000$");
+        // ссылка на стержень: «…:<стержень>:11NN000» — тройками: ось, грань, другая грань (на разрезе вдоль стержня — 1100000,
+        // 1101000, 1102000; на сечении, где стержень — кружок, — 1106000, 1107000, 1108000; лист 14 Фм-1, 25.11.2026)
+        private static readonly Regex RebarFace = new Regex(@":11(\d\d)000$");
+
+        /// <summary>Другая грань стержня той же тройки; ось или не стержень — null.</summary>
+        private static string OtherFace(string stable)
+        {
+            var m = RebarFace.Match(stable);
+            if (!m.Success) return null;
+            var n = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+            var k = n % 3;
+            if (k == 0) return null;
+            var other = k == 1 ? n + 1 : n - 1;
+            return stable.Substring(0, m.Index) + ":11" + other.ToString("00", CultureInfo.InvariantCulture) + "000";
+        }
 
         /// <summary>
         /// Размер до грани стержня после отражения — до другой грани (разработчик, 25.11.2026: «привязка слетает к другой грани
         /// стержня»; лист 14 Фм-1: «90 *» стало «112 *», «110» — «88», разница — диаметр). Грани у стержня Revit нумерует по его
         /// собственным направлениям, отражение их меняет местами. Значения не те — ссылки на грани стержней меняются на другие
-        /// (1101000 ↔ 1102000), размер строится заново на той же линии; значения сошлись — новый вместо прежнего, нет — как был.
+        /// той же тройки (1101000 ↔ 1102000, 1107000 ↔ 1108000 — OtherFace), размер строится заново на той же линии; значения
+        /// сошлись — новый вместо прежнего, с надписями на прежних местах, нет — как был.
         /// </summary>
         private Dimension RebarFaces(View view, Dimension dim, DimensionState s)
         {
@@ -1785,17 +1799,15 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 foreach (Reference r in dim.References)
                 {
-                    var stable = r.ConvertToStableRepresentation(_doc);
-                    var m = RebarFace.Match(stable);
-                    if (!m.Success)
+                    var other = OtherFace(r.ConvertToStableRepresentation(_doc));
+                    if (other == null)
                     {
                         // как есть: ось, пересобранная из текста, у нового размера пропадала (25.11.2026, лист 14 — без «200» у оси)
                         refs.Append(r);
                         continue;
                     }
-                    stable = stable.Substring(0, m.Index) + (m.Groups[1].Value == "1" ? ":1102000" : ":1101000");
                     swapped++;
-                    refs.Append(Reference.ParseFromStableRepresentation(_doc, stable));
+                    refs.Append(Reference.ParseFromStableRepresentation(_doc, other));
                 }
             }
             catch (Autodesk.Revit.Exceptions.ApplicationException ex)
@@ -1803,7 +1815,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Debug.Add(head + "ссылки не прочитать — " + ex.Message.Split('\n')[0]);
                 return dim;
             }
-            if (swapped == 0) return dim;
+            if (swapped == 0)
+            {
+                _report.Debug.Add(head + $"стало {Mm(Values(dim))}; ссылок на грани стержней нет — не перестроен");
+                return dim;
+            }
             var was = Mm(Values(dim));
             using (var st = new SubTransaction(_doc))
             {
