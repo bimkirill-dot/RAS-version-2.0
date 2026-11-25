@@ -2089,12 +2089,18 @@ namespace RASv2.BlockMirrorRotation.Revit
             var sx = sumX < 0 ? -1 : 1;
             var sy = sumY < 0 ? -1 : 1;
             var moved = 0;
+            // надписи, стоявшие до отражения в одной точке (две «110» соседних сегментов — читаются одной), — и теперь в одной:
+            // посчитанные порознь, расходились на доли мм — жирная «110» (прогон 25.11 13:14, лист 14)
+            var placed = new List<KeyValuePair<XYZ, XYZ>>();
             foreach (var i in changed)
             {
                 if (middles.Contains(i) || i >= now.Count) continue;
                 var j = pairs[i];
                 double bx = Bx(j), by = By(j);
                 var target = now[i].Origin + r * (sx * bx) + u * (sy * by);
+                var same = placed.FirstOrDefault(p => p.Key.DistanceTo(s.Texts[j].Text) * mm < 0.3);
+                if (same.Value != null) target = same.Value;
+                else placed.Add(new KeyValuePair<XYZ, XYZ>(s.Texts[j].Text, target));
                 try
                 {
                     // конец выноски — как у нового размера (у сегмента), надпись — на место
