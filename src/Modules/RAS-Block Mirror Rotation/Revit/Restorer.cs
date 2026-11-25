@@ -1856,8 +1856,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // надписи — с размера, отражённого Revit (прогон 12:08 — «всё норм»), а стоявшие до отражения посередине своего
                     // сегмента («200x8», «200x10») — снова посередине (прогон 12:23: все по местам до отражения — вынесенные ушли
                     // под линию; разработчик: «просил двигать только моменты 200х8 и подобные»)
+                    // места надписей нового размера, пока Revit их не двигал, — посередине сегментов, без выносок
+                    var defaults = new List<XYZ[]>();
+                    foreach (DimensionSegment seg in created.Segments) defaults.Add(new[] { Try(() => seg.TextPosition), Try(() => seg.LeaderEndPosition) });
                     var moved = CopyPositions(dim, created);
-                    var middle = Positions(created, s);
+                    var middle = Positions(view, created, s, defaults);
                     _report.Debug.Add(head + $"надписи сегментов — на места прежнего размера: {moved}" +
                                       (middle >= 0 ? $", посередине сегмента, как до отражения: {middle} (середины в парах расходятся до {Worst:0.#} мм модели)" : ""));
                     var how = DeleteOld(view, dim, dim.Id);
@@ -1994,7 +1997,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         // наибольшее расхождение середин сегментов в паре при последней расстановке надписей, мм модели — для разбора
         private double Worst;
 
-        private int Positions(Dimension created, DimensionState s)
+        private int Positions(View view, Dimension created, DimensionState s, List<XYZ[]> defaults)
         {
             var now = new List<DimensionSegment>();
             foreach (DimensionSegment seg in created.Segments) now.Add(seg);
@@ -2018,14 +2021,27 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var along = Math.Abs(shift.DotProduct(direction)) * 304.8;
                 var off = (shift - direction * shift.DotProduct(direction)).GetLength() * 304.8;
                 if (along > 5 || off > 100) continue;
+                // место, где надпись стояла у нового размера до переноса с прежнего, — посередине, без выноски: и надпись, и конец
+                // выноски (прогон 25.11 12:46: надпись ставилась посередине, а конец выноски оставался от прежнего размера)
+                var text = i < defaults.Count ? defaults[i][0] : null;
+                var leader = i < defaults.Count ? defaults[i][1] : null;
+                var was0 = Try(() => now[i].TextPosition);
                 try
                 {
-                    now[i].TextPosition = now[i].Origin + shift;
+                    if (leader != null)
+                        try { now[i].LeaderEndPosition = leader; }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                    now[i].TextPosition = text ?? now[i].Origin + shift;
                     moved++;
+                    var mm = 304.8 / Math.Max(1, view.Scale);
+                    var d = was0 == null ? 0 : was0.DistanceTo(now[i].TextPosition) * mm;
+                    _report.Debug.Add($"надпись посередине | {view.Name} | {RevitCompat.Value(created.Id)} | «{Mm(new[] { now[i].Value ?? 0 })}» | " +
+                                      $"до отражения — посередине (вдоль {along:0} мм, от линии {off:0} мм модели); с места прежнего размера сдвинута на {d:0.#} мм листа" +
+                                      (text == null ? " (место по умолчанию не прочитано — по сдвигу до отражения)" : ""));
                 }
-                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                catch (Autodesk.Revit.Exceptions.ApplicationException ex)
                 {
-                    // надпись не двигается — как поставил Revit
+                    _report.Debug.Add($"надпись посередине | {view.Name} | {RevitCompat.Value(created.Id)} | не сдвинута — {ex.Message.Split('\n')[0]}");
                 }
             }
             return moved;
