@@ -274,7 +274,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                     t.Start();
                     foreach (var state in snapshot.Views)
                     {
-                        if (state.Model == null || state.Anchor == null || !(_doc.GetElement(state.Id) is ViewPlan plan)) continue;
+                        if (state.Model == null || state.Anchor == null) continue;
+                        // марки разрезов на разрезах и фасадах — пока только в разбор (25.11.2026, лист 14 Фм-1: марка 1-1 на
+                        // разрезе стены после отражения уехала вправо на таблицу)
+                        if (_doc.GetElement(state.Id) is View other && !(other is ViewPlan)) MarksOn(other, all);
+                        if (!(_doc.GetElement(state.Id) is ViewPlan plan)) continue;
                         var viewers = new FilteredElementCollector(_doc, plan.Id).OfCategory(BuiltInCategory.OST_Viewers)
                             .WhereElementIsNotElementType().ToList();
                         foreach (var viewer in viewers)
@@ -313,6 +317,52 @@ namespace RASv2.BlockMirrorRotation.Revit
             catch (Autodesk.Revit.Exceptions.ApplicationException ex)
             {
                 _report.Notes.Add("Линии разрезов не поправлены — " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Марки разрезов на разрезе или фасаде — где нарисована марка и где рамка её разреза, вдоль «вправо» и «вверх» вида,
+        /// мм листа (25.11.2026, лист 14 Фм-1: марка 1-1 на разрезе стены уехала вправо — понять, отчего, до правки).
+        /// </summary>
+        private void MarksOn(View view, Dictionary<string, ViewSection> all)
+        {
+            try
+            {
+                var mm = 304.8 / Math.Max(1, view.Scale);
+                var r = view.RightDirection;
+                var u = view.UpDirection;
+                string Range(IEnumerable<XYZ> points)
+                {
+                    var list = points.ToList();
+                    if (list.Count == 0) return "—";
+                    return $"x {list.Min(p => p.DotProduct(r)) * mm:0.#}…{list.Max(p => p.DotProduct(r)) * mm:0.#}, " +
+                           $"y {list.Min(p => p.DotProduct(u)) * mm:0.#}…{list.Max(p => p.DotProduct(u)) * mm:0.#}";
+                }
+                IEnumerable<XYZ> Corners(Transform t, XYZ lo, XYZ hi)
+                {
+                    for (var k = 0; k < 8; k++)
+                        yield return t.OfPoint(new XYZ((k & 1) == 0 ? lo.X : hi.X, (k & 2) == 0 ? lo.Y : hi.Y, (k & 4) == 0 ? lo.Z : hi.Z));
+                }
+                foreach (var viewer in new FilteredElementCollector(_doc, view.Id).OfCategory(BuiltInCategory.OST_Viewers).WhereElementIsNotElementType())
+                {
+                    var name = viewer.get_Parameter(BuiltInParameter.VIEW_NAME)?.AsString() ?? viewer.Name;
+                    var head = $"марка на разрезе | {view.Name} | {RevitCompat.Value(viewer.Id)} | «{name}» | ";
+                    var b = viewer.get_BoundingBox(view);
+                    var mark = b == null ? "—" : Range(Corners(b.Transform, b.Min, b.Max));
+                    if (name == null || !all.TryGetValue(name, out var section))
+                    {
+                        _report.Debug.Add(head + $"марка {mark}; вид с таким именем не найден");
+                        continue;
+                    }
+                    var c = section.CropBox;
+                    _report.Debug.Add(head + $"тип вида {section.ViewType}, взгляд {P(section.ViewDirection)}, вправо {P(section.RightDirection)}, " +
+                                      $"обрезка {section.CropBoxActive}; марка {mark}; рамка разреза {Range(Corners(c.Transform, c.Min, c.Max))} мм листа " +
+                                      $"(вид: вправо {P(r)}, вверх {P(u)})");
+                }
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                _report.Debug.Add($"марка на разрезе | {view.Name} | не разобрана — {ex.Message.Split('\n')[0]}");
             }
         }
 
