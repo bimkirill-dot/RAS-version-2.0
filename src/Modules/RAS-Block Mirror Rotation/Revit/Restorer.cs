@@ -419,8 +419,6 @@ namespace RASv2.BlockMirrorRotation.Revit
                     new[] { b[1] - head, b[1], b[2], b[3] }
                 }).ToList();
             if (marks.Count == 0) return;
-            var crop = view.CropBox;
-            var middle = crop.Transform.OfPoint((crop.Min + crop.Max) / 2).DotProduct(r);
             foreach (var spot in new FilteredElementCollector(_doc, view.Id).OfClass(typeof(SpotDimension)).Cast<SpotDimension>())
             {
                 // габарита у высотной отметки на виде Revit может не дать (прогон 25.11 14:33, лист 16: «-4,300» на марке, а
@@ -435,37 +433,10 @@ namespace RASv2.BlockMirrorRotation.Revit
                     var overlapX = Math.Min(b[1], m[1]) - Math.Max(b[0], m[0]);
                     var overlapY = Math.Min(b[3], m[3]) - Math.Max(b[2], m[2]);
                     if (overlapX <= 0 || overlapY <= 0) continue;
-                    // внутрь вида: марка — у края, отметку — к середине
-                    var toMiddle = (b[0] + b[1]) / 2 < middle ? 1 : -1;
-                    var dx = toMiddle > 0 ? m[1] - b[0] : b[1] - m[0];
-                    var move = r * (toMiddle * (dx + 2 / mm));
-                    var was = ValueOf(spot);
-                    using (var st = new SubTransaction(_doc))
-                    {
-                        try
-                        {
-                            st.Start();
-                            var pinned = spot.Pinned;
-                            if (pinned) spot.Pinned = false;
-                            ElementTransformUtils.MoveElement(_doc, spot.Id, move);
-                            if (pinned) spot.Pinned = true;
-                            _doc.Regenerate();
-                            var now = ValueOf(spot);
-                            if (now != was)
-                            {
-                                st.RollBack();
-                                _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | «{was}» | сдвиг меняет значение («{now}») — оставлена");
-                                break;
-                            }
-                            st.Commit();
-                            _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | «{was}» | легла на марку — сдвинута на {move.GetLength() * mm:0.#} мм листа к середине вида");
-                        }
-                        catch (Autodesk.Revit.Exceptions.ApplicationException ex)
-                        {
-                            if (st.HasStarted() && !st.HasEnded()) st.RollBack();
-                            _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | не сдвинута — {ex.Message.Split('\n')[0]}");
-                        }
-                    }
+                    // не двигать: в прогоне 25.11 15:43 (листы 14–41) сдвиг увёл «-5,700» и другие отметки внутрь чертежа, а
+                    // «-4,300» листа 16 не тронул — габарит отметки по точкам ненадёжен. Только запись в разбор
+                    _report.Debug.Add($"отметка у марки разреза | {view.Name} | {RevitCompat.Value(spot.Id)} | «{ValueOf(spot)}» | " +
+                                      $"по габариту легла на конец марки (перекрытие {overlapX * mm:0.#} × {overlapY * mm:0.#} мм листа) — не сдвинута");
                     break;
                 }
             }
@@ -2115,7 +2086,7 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         // ссылка на стержень: «…:<стержень>:11NN000» — тройками: ось, грань, другая грань (на разрезе вдоль стержня — 1100000,
         // 1101000, 1102000; на сечении, где стержень — кружок, — 1106000, 1107000, 1108000; лист 14 Фм-1, 25.11.2026)
-        private static readonly Regex RebarFace = new Regex(@":11(\d\d)000$");
+        private static readonly Regex RebarFace = new Regex(@":11(\d\d)(\d{3})$");
 
         /// <summary>Другая грань стержня той же тройки; ось или не стержень — null.</summary>
         private static string OtherFace(string stable)
@@ -2126,7 +2097,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             var k = n % 3;
             if (k == 0) return null;
             var other = k == 1 ? n + 1 : n - 1;
-            return stable.Substring(0, m.Index) + ":11" + other.ToString("00", CultureInfo.InvariantCulture) + "000";
+            // последние три цифры — участок стержня (у хомута — 1101001, 1101002: лист 17, «50 / 1300 / 50» стало «58 / 1300 / 42»)
+            return stable.Substring(0, m.Index) + ":11" + other.ToString("00", CultureInfo.InvariantCulture) + m.Groups[2].Value;
         }
 
         /// <summary>

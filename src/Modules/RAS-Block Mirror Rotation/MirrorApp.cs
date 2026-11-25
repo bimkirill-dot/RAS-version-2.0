@@ -452,6 +452,27 @@ namespace RASv2.BlockMirrorRotation
                     return;
                 }
             }
+            // модель — не отражённая как есть: оформление этих видов уже возвращали и не откатили (25.11.2026: прогон 14–41
+            // лёг поверх прогонов листов 14 и 15 — размеры, заменённые прошлым прогоном, строились заново из запомненного).
+            // Признак — нет размеров и высотных отметок, которые были до отражения и которые Revit при отражении не удалял
+            var removedByRevit = new HashSet<ElementId>((saved.Failures ?? new List<RevitFailure>()).SelectMany(f => f.Ids ?? new List<ElementId>()));
+            var expected = snapshot.Views.SelectMany(v => v.Dimensions.Select(d => d.Id).Concat(v.Spots.Select(s => s.Id)))
+                .Where(id => !removedByRevit.Contains(id)).ToList();
+            var gone = expected.Count(id => doc.GetElement(id) == null);
+            if (gone >= 3 && gone * 5 >= expected.Count)
+            {
+                var ask = new TaskDialog(Title)
+                {
+                    MainInstruction = "Похоже, оформление этих листов уже возвращали",
+                    MainContent = $"Из {expected.Count} размеров и высотных отметок, запомненных до отражения, в модели нет {gone} — их заменил " +
+                                  "прошлый прогон «Только вернуть оформление». Поверх него результат будет неверным.\n\n" +
+                                  "Сначала отмените прошлый прогон (Ctrl+Z), чтобы модель была как сразу после отражения.",
+                    CommonButtons = TaskDialogCommonButtons.Cancel,
+                    DefaultButton = TaskDialogResult.Cancel,
+                };
+                ask.AddCommandLink(TaskDialogCommandLinkId.CommandLink1, "Всё равно вернуть оформление");
+                if (ask.Show() != TaskDialogResult.CommandLink1) return;
+            }
             List<ElementId> shotSheets = null;
             string shotsDir = null;
             if (window.ShotsAfterOn)
