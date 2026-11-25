@@ -418,7 +418,13 @@ namespace RASv2.BlockMirrorRotation.Revit
                     var cropMoved = !(after[0].IsAlmostEqualTo(ends[0], 0.01) && after[1].IsAlmostEqualTo(ends[1], 0.01));
                     if (cropMoved)
                     {
-                        section.CropBox = box;
+                        // вместе с маркой сдвинулось начало координат разреза — прежняя рамка (в своих координатах) переехала бы
+                        // с ним (прогон 25.11 11:45: «разрез меняется»); границы рамки — назад на сдвиг, в новых координатах
+                        var cur = section.CropBox;
+                        var local = cur.Transform.Inverse.OfVector(after[0] - ends[0]);
+                        cur.Min = cur.Min - local;
+                        cur.Max = cur.Max - local;
+                        section.CropBox = cur;
                         _doc.Regenerate();
                     }
                     if (pinned && _doc.GetElement(viewer.Id) is Element again) again.Pinned = true;
