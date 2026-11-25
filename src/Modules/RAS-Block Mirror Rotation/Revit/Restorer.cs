@@ -1853,8 +1853,14 @@ namespace RASv2.BlockMirrorRotation.Revit
                         return dim;
                     }
                     CopyTexts(dim, created);
-                    var moved = CopyPositions(dim, created);
-                    _report.Debug.Add(head + $"надписи сегментов — на места прежнего размера: {moved}");
+                    var moved = Positions(created, s);
+                    if (moved >= 0)
+                        _report.Debug.Add(head + $"надписи сегментов — как до отражения, отражённые с чертежом: {moved}");
+                    else
+                    {
+                        moved = CopyPositions(dim, created);
+                        _report.Debug.Add(head + $"надписи сегментов — на места прежнего размера (до отражения не запомнены): {moved}");
+                    }
                     var how = DeleteOld(view, dim, dim.Id);
                     if (how != null)
                     {
@@ -1975,6 +1981,40 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var pair = old[reversed ? n - 1 - i : i];
                 var target = now[i];
                 Copy(() => pair.TextPosition, p => target.TextPosition = p, () => pair.LeaderEndPosition, p => target.LeaderEndPosition = p);
+            }
+            return moved;
+        }
+
+        /// <summary>
+        /// Надписи сегментов перестроенного размера — как до отражения относительно своего сегмента, отражённые вместе с
+        /// чертежом: середина сегмента нового размера + отражённый сдвиг надписи от середины прежнего (25.11.2026, лист 14: с
+        /// размера, отражённого Revit, «200x10» вставала под выноску «90 *», «100x8» и «100x10» — друг на друга: Revit двигает
+        /// надписи, когда меняются значения). Сегменты — по порядку, с той стороны цепочки, где отражённое начало прежнего.
+        /// −1 — до отражения не запомнены (файл прежней сборки).
+        /// </summary>
+        private int Positions(Dimension created, DimensionState s)
+        {
+            var now = new List<DimensionSegment>();
+            foreach (DimensionSegment seg in created.Segments) now.Add(seg);
+            var n = now.Count;
+            if (n == 0 || s.Texts.Count != n || s.Texts.Any(t => t.Origin == null || t.Text == null)) return -1;
+            var first = Map(s.Texts[0].Origin);
+            var last = Map(s.Texts[n - 1].Origin);
+            var reversed = now[0].Origin.DistanceTo(last) < now[0].Origin.DistanceTo(first);
+            var moved = 0;
+            for (var i = 0; i < n; i++)
+            {
+                var was = s.Texts[reversed ? n - 1 - i : i];
+                var shift = Map(was.Text) - Map(was.Origin);
+                try
+                {
+                    now[i].TextPosition = now[i].Origin + shift;
+                    moved++;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // надпись не двигается — как поставил Revit
+                }
             }
             return moved;
         }
