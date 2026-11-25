@@ -359,12 +359,87 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _report.Debug.Add(head + $"тип вида {section.ViewType}, взгляд {P(section.ViewDirection)}, вправо {P(section.RightDirection)}, " +
                                       $"обрезка {section.CropBoxActive}; марка {mark}; рамка разреза {Range(Corners(c.Transform, c.Min, c.Max))} мм листа " +
                                       $"(вид: вправо {P(r)}, вверх {P(u)})");
+                    // марка — не там, где рамка её разреза (лист 14: рамка отражена вместе с моделью, а марка нарисована на прежнем
+                    // месте) — заставить Revit перерисовать её
+                    double Off()
+                    {
+                        var bb = viewer.get_BoundingBox(view);
+                        var cb = section.CropBox;
+                        if (bb == null) return 0;
+                        var m = Corners(bb.Transform, bb.Min, bb.Max).ToList();
+                        var k = Corners(cb.Transform, cb.Min, cb.Max).ToList();
+                        return ((m.Min(p => p.DotProduct(r)) + m.Max(p => p.DotProduct(r))) / 2 -
+                                (k.Min(p => p.DotProduct(r)) + k.Max(p => p.DotProduct(r))) / 2) * mm;
+                    }
+                    var off = Off();
+                    if (Math.Abs(off) < 15) continue;
+                    Refresh(view, viewer, section, head, off, Off);
                 }
             }
             catch (Autodesk.Revit.Exceptions.ApplicationException ex)
             {
                 _report.Debug.Add($"марка на разрезе | {view.Name} | не разобрана — {ex.Message.Split('\n')[0]}");
             }
+        }
+
+        /// <summary>
+        /// Марка разреза на другом разрезе — не над рамкой своего разреза (середины расходятся больше чем на 15 мм листа): Revit
+        /// после «Отразить проект» не перерисовал её. По очереди: записать рамку разреза заново; сдвинуть марку на 1 мм и
+        /// обратно. Каждое — своей вложенной операцией: сошлось (до 15 мм) — оставить, нет — откатить; разрез меняться не должен.
+        /// </summary>
+        private void Refresh(View view, Element viewer, ViewSection section, string head, double off, Func<double> measure)
+        {
+            var tries = new List<KeyValuePair<string, Action>>
+            {
+                new KeyValuePair<string, Action>("рамка разреза записана заново", () =>
+                {
+                    var box = section.CropBox;
+                    section.CropBox = box;
+                }),
+                new KeyValuePair<string, Action>("марка сдвинута и возвращена", () =>
+                {
+                    var step = view.RightDirection * (Math.Max(1, view.Scale) / 304.8);
+                    var pinned = viewer.Pinned;
+                    if (pinned) viewer.Pinned = false;
+                    ElementTransformUtils.MoveElement(_doc, viewer.Id, step);
+                    _doc.Regenerate();
+                    ElementTransformUtils.MoveElement(_doc, viewer.Id, -step);
+                    if (pinned) viewer.Pinned = true;
+                })
+            };
+            var ends = Snapshot.SectionEndsOf(section);
+            var tried = new List<string>();
+            foreach (var pair in tries)
+            {
+                using (var st = new SubTransaction(_doc))
+                {
+                    try
+                    {
+                        st.Start();
+                        pair.Value();
+                        _doc.Regenerate();
+                        var now = measure();
+                        var after = Snapshot.SectionEndsOf(section);
+                        var same = after[0].IsAlmostEqualTo(ends[0], 0.01) && after[1].IsAlmostEqualTo(ends[1], 0.01);
+                        if (same && Math.Abs(now) < 15)
+                        {
+                            st.Commit();
+                            _report.SectionMarks++;
+                            _report.Debug.Add(head + $"марка от рамки в {off:0.#} мм листа — {pair.Key}: теперь {now:0.#} мм");
+                            return;
+                        }
+                        st.RollBack();
+                        tried.Add($"{pair.Key} — {(same ? $"{now:0.#} мм" : "меняет разрез")}");
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                    {
+                        if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                        tried.Add($"{pair.Key} — {ex.Message.Split('\n')[0]}");
+                    }
+                }
+            }
+            _report.Add(view, viewer.Id, "марка разреза «" + section.Name + "»", $"не над своим разрезом ({off:0.#} мм листа) — не поправлена");
+            _report.Debug.Add(head + $"марка от рамки в {off:0.#} мм листа; не помогло: " + string.Join("; ", tried));
         }
 
         /// <summary>
