@@ -1502,6 +1502,61 @@ namespace RASv2.BlockMirrorRotation.Revit
         }
 
         /// <summary>
+        /// Надписи размера, отражённого вместе с элементами поперёк своей линии (вертикальный на разрезе при отражении по
+        /// ширине листа), — как до отражения у своего сегмента, отражённые с чертежом: середина сегмента + отражённый сдвиг
+        /// надписи (пара сегментов — по отражённой середине). Слепое «через линию» (ReflectTexts) ошибалось: у части размеров
+        /// Revit сам переносил надпись — она возвращалась назад, и надписи съезжали друг на друга (25.11.2026, лист 14, прогон
+        /// 15:28: «1330» на «1020», «100x13» на «50»). Затем — сверка после пересчёта (Hold). Не запомнено — ReflectTexts.
+        /// </summary>
+        private int MirrorTexts(Dimension dim, Line line, View view, ViewState state, DimensionState s, string head)
+        {
+            var across = view.ViewDirection.CrossProduct(line.Direction);
+            if (across.GetLength() < Eps) return 0;
+            across = across.Normalize();
+            if (MapVector(across).DotProduct(across) > -0.5) return 0;
+            if (s.Texts.Count == 0 || s.Texts.Any(t => t.Origin == null || t.Text == null)) return ReflectTexts(dim, line, view);
+            var segments = new List<Tuple<Func<XYZ>, Func<XYZ>, Action<XYZ>>>();
+            if (dim.NumberOfSegments == 0)
+                segments.Add(Tuple.Create<Func<XYZ>, Func<XYZ>, Action<XYZ>>(() => dim.Origin, () => dim.TextPosition, p => dim.TextPosition = p));
+            else
+                foreach (DimensionSegment seg in dim.Segments)
+                {
+                    var g = seg;
+                    segments.Add(Tuple.Create<Func<XYZ>, Func<XYZ>, Action<XYZ>>(() => g.Origin, () => g.TextPosition, p => g.TextPosition = p));
+                }
+            if (segments.Count != s.Texts.Count) return ReflectTexts(dim, line, view);
+            var mapped = s.Texts.Select(t => Map(t.Origin)).ToList();
+            var moved = 0;
+            foreach (var g in segments)
+            {
+                var o = Try(g.Item1);
+                if (o == null) continue;
+                var j = Enumerable.Range(0, mapped.Count).OrderBy(k => mapped[k].DistanceTo(o)).First();
+                var was = s.Texts[j];
+                try
+                {
+                    var shift = Map(was.Text) - Map(was.Origin);
+                    g.Item3(o + shift);
+                    moved++;
+                    if (state.Right != null && state.Up != null)
+                    {
+                        var mm = 304.8 / Math.Max(1, view.Scale);
+                        var b = was.Text - was.Origin;
+                        _report.Debug.Add(head + $"надпись «{(j < s.Values.Count ? Mm(new[] { s.Values[j] }) : "?")}» сегмента {j + 1}: до отражения от сегмента " +
+                                          $"({b.DotProduct(state.Right) * mm:0.#}; {b.DotProduct(state.Up) * mm:0.#}) мм листа, теперь " +
+                                          $"({shift.DotProduct(view.RightDirection) * mm:0.#}; {shift.DotProduct(view.UpDirection) * mm:0.#})");
+                    }
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // надпись не двигается — как поставил Revit
+                }
+            }
+            if (moved > 0) Hold(view, dim, head);
+            return moved;
+        }
+
+        /// <summary>
         /// Размер, отражённый вместе с элементами поперёк своей линии (вертикальный на разрезе при отражении по ширине листа):
         /// Revit оставляет надпись с прежней стороны линии, а чертёж вокруг отражён — надпись ложится туда, где теперь марки
         /// (25.11.2026, лист 14 Фм-1: «5;6» на «2080», «1;2» на «1120»). Надписи (и концы выносок) — зеркально через линию.
@@ -1656,7 +1711,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (!own)
             {
                 _report.DimensionsMirrored++;
-                var reflected = view is ViewPlan ? 0 : ReflectTexts(dim, line, view);
+                var reflected = view is ViewPlan ? 0 : MirrorTexts(dim, line, view, state, s, head);
                 _report.Debug.Add(head + info + " — отражён вместе с элементами" +
                                   (reflected > 0 ? $"; надписи — на другую сторону линии: {reflected}" : ""));
                 return;
@@ -2426,6 +2481,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             var mm = 304.8 / Math.Max(1, view.Scale);
             var segments = new List<DimensionSegment>();
             if (dim.NumberOfSegments > 0) foreach (DimensionSegment seg in dim.Segments) segments.Add(seg);
+            if (segments.Count == 0) return;
             var want = segments.Select(g => new[] { Try(() => g.TextPosition), Try(() => g.LeaderEndPosition) }).ToList();
             var fixedCount = 0;
             var left = 0;
