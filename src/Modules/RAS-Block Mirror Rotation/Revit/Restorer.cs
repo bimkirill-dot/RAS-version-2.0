@@ -2514,9 +2514,16 @@ namespace RASv2.BlockMirrorRotation.Revit
             var u = view.UpDirection;
             var at = (fi.Location as LocationPoint)?.Point;
             var sb = new System.Text.StringBuilder();
-            sb.Append($"аннотация | {view.Name} | {RevitCompat.Value(fi.Id)} | {fi.Symbol?.FamilyName}: {fi.Symbol?.Name} | отражена {fi.Mirrored}; " +
-                      $"поворот {((fi.Location as LocationPoint)?.Rotation ?? 0) * 180 / Math.PI:0.#}°; вправо {P(fi.HandOrientation)}, " +
-                      $"вперёд {P(fi.FacingOrientation)}; руки {fi.CanFlipHand}/{fi.CanFlipFacing}; параметры: ");
+            string Safe(Func<string> get)
+            {
+                try { return get(); }
+                catch (Exception) { return "—"; }
+            }
+            sb.Append($"аннотация | {view.Name} | {RevitCompat.Value(fi.Id)} | {fi.Symbol?.FamilyName}: {fi.Symbol?.Name} | " +
+                      $"отражена {Safe(() => fi.Mirrored.ToString())}; " +
+                      $"поворот {Safe(() => ((fi.Location as LocationPoint)?.Rotation * 180 / Math.PI)?.ToString("0.#", CultureInfo.InvariantCulture) ?? "—")}°; " +
+                      $"вправо {Safe(() => P(fi.HandOrientation))}, вперёд {Safe(() => P(fi.FacingOrientation))}; " +
+                      $"руки {Safe(() => fi.CanFlipHand + "/" + fi.CanFlipFacing)}; параметры: ");
             foreach (Parameter p in fi.Parameters)
             {
                 if (p.IsReadOnly && p.StorageType != StorageType.Double) continue;
@@ -2598,8 +2605,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                                       $"отражён {fi.Mirrored} | сторона до {before}, после {after} (0 слева, 1 справа, 2 снизу, 3 сверху, −1 в чертеже)");
                 // как устроено семейство с выноской (25.11.2026, лист 16: «Шаг хомутов» — выноска внутри семейства после
                 // отражения сломалась; разработчик: «чинить выноску») — параметры и линии, в разбор
+                // разбор никогда не роняет вид (прогон 25.11 15:10, листы 13 и 16: «Unable to extract rotation from family
+                // instance» из разбора прервал восстановление вида — весь вид откатился)
                 if (fi.Category?.Id.Equals(new ElementId(BuiltInCategory.OST_GenericAnnotation)) == true)
-                    _report.Debug.Add(Describe(view, fi));
+                    try { _report.Debug.Add(Describe(view, fi)); }
+                    catch (Exception ex) { _report.Debug.Add($"аннотация | {view.Name} | {RevitCompat.Value(fi.Id)} | не разобрана — {ex.Message.Split('\n')[0]}"); }
             }
             if (off > tolerance)
                 _report.Add(view, s.Id, s.What, "не на месте: сдвиг " + (off * 0.3048 * 1000 / state.Scale).ToString("0.#", CultureInfo.GetCultureInfo("ru-RU")) +
