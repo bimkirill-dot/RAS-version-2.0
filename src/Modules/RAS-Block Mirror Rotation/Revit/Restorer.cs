@@ -139,7 +139,15 @@ namespace RASv2.BlockMirrorRotation.Revit
             return new XYZ(x, y, v.Z);
         }
 
-        private void RestoreView(ViewState state)
+        // вид повторяется без перебора граней стержней (Search): найденное перебором Revit мог отвергнуть при сохранении и
+        // откатить весь вид («Один или несколько опорных элементов размеров сейчас некорректны», прогон 25.11 17:34, лист 19)
+        private bool _noSearch;
+
+        // надписи перестроенных размеров вида — как поставлены (размер, сегмент, место надписи, конец выноски): в конце вида
+        // сверить ещё раз (прогоны 25.11 15:20, 16:40, 17:34, лист 14: расставленные верно, к концу вида надписи уходили «лесенкой»)
+        private readonly List<Tuple<ElementId, int, XYZ, XYZ>> _placed = new List<Tuple<ElementId, int, XYZ, XYZ>>();
+
+        private void RestoreView(ViewState state, bool again = false)
         {
             var view = _doc.GetElement(state.Id) as View;
             if (view == null)
@@ -160,6 +168,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 {
                     // закреплённое — открепить на время и закрепить снова (24.11.2026, лист 13 Фм-1: закреплённые «Фрагмент …»
                     // не двигались, и Revit откатил весь вид — оси тоже остались как после отражения)
+                    _placed.Clear();
                     var pinned = Unpin(state);
                     foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, state, d));
                     var heads = TagHeads(view, state);
@@ -174,6 +183,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // вид на листе — последним: кружки и размеры меняют габариты вида, и Revit сдвигает видовой экран
                     // (13.11.2026: план Фм-1 на листе 5 ушёл за рамку — вид ставился первым, потом оси и размеры)
                     _doc.Regenerate();
+                    HoldPlaced(view);
                     One(view, state.ViewportId, "видовой экран", () => Viewport(view, state));
                     foreach (var id in pinned)
                         if (_doc.GetElement(id) is Element e && !e.Pinned) e.Pinned = true;
@@ -182,19 +192,59 @@ namespace RASv2.BlockMirrorRotation.Revit
                 catch (Exception ex)
                 {
                     t.RollBack();
+                    if (!again)
+                    {
+                        _report.Debug.Add($"вид | {view.Name} | прерван ({ex.Message.Split('\n')[0]}) — ещё раз без перебора граней");
+                        Again(state);
+                        return;
+                    }
                     _report.ViewsFailed++;
                     _report.Add(view, null, "вид", "восстановление вида прервано — " + ex.Message);
                     return;
                 }
                 if (t.Commit() != TransactionStatus.Committed)
                 {
+                    if (!again)
+                    {
+                        _report.Debug.Add($"вид | {view.Name} | Revit не принял ({string.Join("; ", errors.Distinct().Take(2))}) — ещё раз без перебора граней");
+                        Again(state);
+                        return;
+                    }
                     _report.ViewsFailed++;
                     _report.Add(view, null, "вид", "Revit не принял изменения вида, всё на виде — как после отражения" +
                                                    (errors.Count > 0 ? ": " + string.Join("; ", errors.Distinct().Take(3)) : ""));
                     return;
                 }
             }
+            // и после сохранения вида — Revit мог сдвинуть надписи уже при сохранении
+            if (_placed.Count > 0)
+            {
+                using (var t2 = new Transaction(_doc, "RAS: надписи размеров «" + view.Name + "»"))
+                {
+                    var options2 = t2.GetFailureHandlingOptions();
+                    options2.SetFailuresPreprocessor(new QuietWarnings(new List<string>()));
+                    t2.SetFailureHandlingOptions(options2);
+                    t2.Start();
+                    try
+                    {
+                        HoldPlaced(view);
+                        t2.Commit();
+                    }
+                    catch (Exception ex)
+                    {
+                        if (t2.HasStarted() && !t2.HasEnded()) t2.RollBack();
+                        _report.Debug.Add($"надписи в конце вида | {view.Name} | после сохранения не сверены — {ex.Message.Split('\n')[0]}");
+                    }
+                }
+            }
             _report.Views++;
+        }
+
+        private void Again(ViewState state)
+        {
+            _noSearch = true;
+            try { RestoreView(state, true); }
+            finally { _noSearch = false; }
         }
 
         /// <summary>Открепить закреплённое оформление вида и видовой экран; вернуть — что было закреплено.</summary>
@@ -1719,6 +1769,22 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (!own)
             {
                 _report.DimensionsMirrored++;
+                // линия — в отражённое место прежней линии: Revit ставил её не туда (лист 21, СЖм-8: цепочки «1460 / 1120 / 1400»,
+                // «1330 / 1020 / 1400», «1200 / 960 / 1400» сбились у края чертежа, «940 / 860 / 1400» ушла в чертёж)
+                if (s.LinePoint != null)
+                {
+                    var mirrored = Across(Map(s.LinePoint) - line.Origin);
+                    if (mirrored.GetLength() * mm > 1)
+                    {
+                        var who = MultiOwner(view, dim) ?? (Element)dim;
+                        var wasPinned = who.Pinned;
+                        if (wasPinned) who.Pinned = false;
+                        ElementTransformUtils.MoveElement(_doc, who.Id, mirrored);
+                        if (wasPinned) who.Pinned = true;
+                        info += $"; линия Revit не в отражённом месте — сдвинута на {mirrored.GetLength() * mm:0.#} мм листа";
+                        if (dim.Curve is Line moved) line = moved;
+                    }
+                }
                 var reflected = view is ViewPlan ? 0 : MirrorTexts(dim, line, view, state, s, head);
                 _report.Debug.Add(head + info + " — отражён вместе с элементами" +
                                   (reflected > 0 ? $"; надписи — на другую сторону линии: {reflected}" : ""));
@@ -2205,7 +2271,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                             refs = again;
                         }
                     }
-                    if (created != null && !SameValues(created, s) && created.References.Size == refs.Size)
+                    if (!_noSearch && created != null && !SameValues(created, s) && created.References.Size == refs.Size)
                     {
                         // обычная замена граней не дала прежних значений — перебор соседних кодов граней по одному стержню
                         // (25.11.2026, прогон 14–41: коды «1200102», «1110003» — правило пар граней на них не срабатывает)
@@ -2597,6 +2663,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (dim.NumberOfSegments > 0) foreach (DimensionSegment seg in dim.Segments) segments.Add(seg);
             if (segments.Count == 0) return;
             var want = segments.Select(g => new[] { Try(() => g.TextPosition), Try(() => g.LeaderEndPosition) }).ToList();
+            for (var i = 0; i < want.Count; i++)
+                if (want[i][0] != null) _placed.Add(Tuple.Create(dim.Id, i, want[i][0], want[i][1]));
             var fixedCount = 0;
             var left = 0;
             for (var pass = 0; pass < 3; pass++)
@@ -2628,6 +2696,47 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
             if (fixedCount > 0 || left > 0)
                 _report.Debug.Add(head + $"после пересчёта Revit сдвинул надписи — возвращено {fixedCount}" + (left > 0 ? $", не вернулось {left}" : ""));
+        }
+
+        /// <summary>В конце вида: надписи перестроенных размеров не там, где поставлены (больше 0,3 мм листа), — вернуть, до двух раз.</summary>
+        private void HoldPlaced(View view)
+        {
+            if (_placed.Count == 0) return;
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var back = 0;
+            var left = 0;
+            for (var pass = 0; pass < 3; pass++)
+            {
+                var off = new List<Tuple<DimensionSegment, XYZ, XYZ>>();
+                foreach (var p in _placed)
+                {
+                    if (!(_doc.GetElement(p.Item1) is Dimension dim) || p.Item2 >= dim.NumberOfSegments) continue;
+                    var seg = dim.Segments.get_Item(p.Item2);
+                    var now = Try(() => seg.TextPosition);
+                    if (now != null && now.DistanceTo(p.Item3) * mm > 0.3) off.Add(Tuple.Create(seg, p.Item3, p.Item4));
+                }
+                left = off.Count;
+                if (off.Count == 0 || pass == 2) break;
+                foreach (var o in off)
+                {
+                    try
+                    {
+                        o.Item1.TextPosition = o.Item2;
+                        if (o.Item3 != null)
+                            try { o.Item1.LeaderEndPosition = o.Item3; }
+                            catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                        back++;
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException)
+                    {
+                        // не двигается — останется в «не вернулось»
+                    }
+                }
+                _doc.Regenerate();
+            }
+            if (back > 0 || left > 0)
+                _report.Debug.Add($"надписи в конце вида | {view.Name} | перестроенных размеров сдвинуто к концу вида — возвращено {back}" +
+                                  (left > 0 ? $", не вернулось {left}" : ""));
         }
 
         private static XYZ Try(Func<XYZ> get)
