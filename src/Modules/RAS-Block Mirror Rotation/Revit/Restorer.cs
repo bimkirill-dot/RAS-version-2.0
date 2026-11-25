@@ -162,7 +162,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // не двигались, и Revit откатил весь вид — оси тоже остались как после отражения)
                     var pinned = Unpin(state);
                     foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, state, d));
-                    foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(tag));
+                    var heads = TagHeads(view, state);
+                    foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(tag, heads));
                     foreach (var text in state.Texts) One(view, text.Id, null, () => Text(view, state, text));
                     foreach (var spot in state.Spots) One(view, spot.Id, null, () => Spot(view, state, spot));
                     _kept.Clear();
@@ -838,13 +839,65 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         // ── марки ──
 
-        private void Tag(TagState s)
+        /// <summary>
+        /// Головы марок, стоявших до отражения в ряд вплотную, — фразой «X1; Ш1», «1; 2» (25.11.2026, лист 15 Фм-1: отражённые
+        /// по одной, марки менялись местами — «Ш1 X1», «2 1;», а две «X1», стоявшие одна на другой, расходились — «XX11»). Ряд —
+        /// горизонтальные марки на одной высоте листа (до 0,5 мм), соседние головы — до 8 мм листа. Отражается середина ряда, а
+        /// марки в ряду — с прежними сдвигами по листу от неё: порядок и промежутки как на листе. Одиночные — просто отражённые.
+        /// </summary>
+        private Dictionary<ElementId, XYZ> TagHeads(View view, ViewState state)
+        {
+            var result = new Dictionary<ElementId, XYZ>();
+            if (state.Right == null || state.Up == null) return result;
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var rows = state.Tags.Where(t => t.Head != null && t.Orientation == TagOrientation.Horizontal)
+                .OrderBy(t => t.Head.DotProduct(state.Up)).ThenBy(t => t.Head.DotProduct(state.Right)).ToList();
+            var used = new HashSet<ElementId>();
+            foreach (var first in rows)
+            {
+                if (used.Contains(first.Id)) continue;
+                // ряд — цепочкой соседей: та же высота, следующая голова не дальше 8 мм по ширине
+                var row = new List<TagState> { first };
+                used.Add(first.Id);
+                bool grown;
+                do
+                {
+                    grown = false;
+                    foreach (var t in rows)
+                    {
+                        if (used.Contains(t.Id)) continue;
+                        if (row.Any(m => Math.Abs((t.Head - m.Head).DotProduct(state.Up)) * mm < 0.5 &&
+                                         Math.Abs((t.Head - m.Head).DotProduct(state.Right)) * mm < 8))
+                        {
+                            row.Add(t);
+                            used.Add(t.Id);
+                            grown = true;
+                        }
+                    }
+                } while (grown);
+                if (row.Count < 2) continue;
+                var center = new XYZ(row.Average(t => t.Head.X), row.Average(t => t.Head.Y), row.Average(t => t.Head.Z));
+                var c2 = Map(center);
+                foreach (var t in row)
+                {
+                    var d = t.Head - center;
+                    var depth = (Map(t.Head) - c2).DotProduct(view.ViewDirection);
+                    result[t.Id] = c2 + view.RightDirection * d.DotProduct(state.Right) + view.UpDirection * d.DotProduct(state.Up) +
+                                   view.ViewDirection * depth;
+                }
+                _report.Debug.Add($"марки в ряд | {view.Name} | {string.Join(", ", row.Select(t => RevitCompat.Value(t.Id)))} | " +
+                                  $"середина ряда отражена, марки — в прежнем порядке и с прежними промежутками");
+            }
+            return result;
+        }
+
+        private void Tag(TagState s, Dictionary<ElementId, XYZ> heads)
         {
             var tag = _doc.GetElement(s.Id) as IndependentTag;
             if (tag == null) return;
             if (tag.TagOrientation != s.Orientation) tag.TagOrientation = s.Orientation;
             if (s.HasAngle && Math.Abs(tag.RotationAngle - s.Angle) > Eps) tag.RotationAngle = s.Angle;
-            tag.TagHeadPosition = Map(s.Head);
+            tag.TagHeadPosition = heads.TryGetValue(s.Id, out var head) ? head : Map(s.Head);
             if (s.HasLeader && tag.HasLeader)
             {
                 var refs = tag.GetTaggedReferences();
