@@ -741,6 +741,12 @@ namespace RASv2.BlockMirrorRotation.Revit
             // (24.11.2026, лист 13: рамка «Фрагмент …» вдвое шире надписи — текст уехал вправо на полрамки)
             var align = s.Align >= 0 ? (HorizontalTextAlignment)s.Align
                 : s.RefB > Eps ? HorizontalTextAlignment.Left : s.RefB < -Eps ? HorizontalTextAlignment.Right : HorizontalTextAlignment.Center;
+            // отражение слева направо на листе (не сверху вниз): излом — по другую сторону рамки, надпись — к нему
+            var flipX = state.Right != null && MapVector(state.Right).DotProduct(view.RightDirection) < 0;
+            var hasLeaders = s.Ends.Count > 0 && s.Ends[0] != null && state.Right != null && state.Up != null;
+            if (flipX && hasLeaders)
+                align = align == HorizontalTextAlignment.Left ? HorizontalTextAlignment.Right
+                    : align == HorizontalTextAlignment.Right ? HorizontalTextAlignment.Left : align;
             var wasAlign = text.HorizontalAlignment;
             if (wasAlign != align)
             {
@@ -751,11 +757,18 @@ namespace RASv2.BlockMirrorRotation.Revit
             // с выносками — как на листе от острия первой выноски, острия — на отражённые элементы (24.11.2026, лист 13 Фм-1:
             // «Фрагмент …» отражённой опорой — выноска крепится к низу текста, а стена после отражения сверху вниз оказалась над
             // ним: выноска шла сквозь текст, полки не стало). Текст, полка и излом — той же фигурой, что на листе
-            if (leaders.Count > 0 && leaders.Count == s.Ends.Count && s.Ends[0] != null && state.Right != null && state.Up != null)
+            if (leaders.Count > 0 && leaders.Count == s.Ends.Count && hasLeaders)
             {
-                // по середине верхнего края, не по Coord: Coord — угол по выравниванию, а Revit при отражении мог его сменить
-                // (24.11.2026, лист 13: текст встал на ширину левее — правым краем к излому)
-                var head = KeepAround(view, state, s.Ends[0], s.Coord + s.Base * s.RefB);
+                // рамка текста — в отражённое место рамки (там до отражения было пусто), полка — снизу, как на листе; излом — с
+                // прежним сдвигом от середины рамки (по ширине — зеркально, если отражение слева направо); острия — на
+                // отражённые элементы. 24.11.2026, лист 13: текст с прежним сдвигом от острия налезал на стены — стены вокруг
+                // острия отразились, а текст нет. По середине верхнего края, не по Coord: Coord — угол по выравниванию
+                double height;
+                try { height = text.Height * Math.Max(1, view.Scale); }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { height = -s.RefU; }
+                var center = s.Coord + s.Base * s.RefB - s.Up * (height / 2);
+                var c2 = Map(center);
+                var head = c2 + view.UpDirection * (height / 2);
                 var move = head - MidTop(view, text);
                 if (move.GetLength() > Eps) ElementTransformUtils.MoveElement(_doc, text.Id, move);
                 leaders = text.GetLeaders();
@@ -763,7 +776,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                 {
                     if (s.Ends[i] == null) continue;
                     leaders[i].End = Map(s.Ends[i]);
-                    if (s.Elbows[i] != null) leaders[i].Elbow = KeepAround(view, state, s.Ends[i], s.Elbows[i]);
+                    if (s.Elbows[i] == null) continue;
+                    var e = s.Elbows[i] - center;
+                    var ex = e.DotProduct(state.Right) * (flipX ? -1 : 1);
+                    var depth = (Map(s.Elbows[i]) - c2).DotProduct(view.ViewDirection);
+                    leaders[i].Elbow = c2 + view.RightDirection * ex + view.UpDirection * e.DotProduct(state.Up) + view.ViewDirection * depth;
                 }
                 _doc.Regenerate();
                 var miss = (MidTop(view, text) - head).GetLength() * mm;
@@ -776,7 +793,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var end = text.GetLeaders()[0].End;
                 var was = s.Coord + s.Base * s.RefB - s.Ends[0];
                 var got = MidTop(view, text) - end;
-                _report.Debug.Add($"текст | {view.Name} | {RevitCompat.Value(s.Id)} | «{Short(text.Text)}» | как на листе от острия выноски, " +
+                _report.Debug.Add($"текст | {view.Name} | {RevitCompat.Value(s.Id)} | «{Short(text.Text)}» | рамка — в отражённое место, полка снизу" + (flipX ? ", излом зеркально" : "") + ", " +
                                   $"выносок {leaders.Count}; поворот {angle * 180 / Math.PI:0.#}°, выравнивание " +
                                   (wasAlign != align ? $"{wasAlign} → {align}" : $"{align}") + "; " +
                                   $"середина верха от острия: было ({was.DotProduct(state.Right) * mm:0.#}; {was.DotProduct(state.Up) * mm:0.#}), " +
