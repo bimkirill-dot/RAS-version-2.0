@@ -1961,14 +1961,19 @@ namespace RASv2.BlockMirrorRotation.Revit
                     Copy(() => from.TextPosition, p => to.TextPosition = p, () => from.LeaderEndPosition, p => to.LeaderEndPosition = p);
                 return moved;
             }
+            // сегменты — по порядку (ссылки те же, сегментов столько же), с той же стороны цепочки: по ближайшей середине два
+            // соседних «110» брали надпись одного прежнего — легли друг на друга (прогон 25.11 11:56, лист 14)
             var old = new List<DimensionSegment>();
             foreach (DimensionSegment seg in from.Segments) old.Add(seg);
-            foreach (DimensionSegment seg in to.Segments)
+            var now = new List<DimensionSegment>();
+            foreach (DimensionSegment seg in to.Segments) now.Add(seg);
+            if (old.Count != now.Count || old.Count == 0) return moved;
+            var n = old.Count;
+            var reversed = now[0].Origin.DistanceTo(old[n - 1].Origin) < now[0].Origin.DistanceTo(old[0].Origin);
+            for (var i = 0; i < n; i++)
             {
-                var o = seg.Origin;
-                var pair = old.OrderBy(x => x.Origin.DistanceTo(o)).FirstOrDefault();
-                if (pair == null) continue;
-                var target = seg;
+                var pair = old[reversed ? n - 1 - i : i];
+                var target = now[i];
                 Copy(() => pair.TextPosition, p => target.TextPosition = p, () => pair.LeaderEndPosition, p => target.LeaderEndPosition = p);
             }
             return moved;
