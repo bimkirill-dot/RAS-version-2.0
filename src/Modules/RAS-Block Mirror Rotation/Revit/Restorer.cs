@@ -419,20 +419,38 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _report.Debug.Add(head + $"тип вида {section.ViewType}, взгляд {P(section.ViewDirection)}, вправо {P(section.RightDirection)}, " +
                                       $"обрезка {section.CropBoxActive}; марка {mark}; рамка разреза {Range(Corners(c.Transform, c.Min, c.Max))} мм листа " +
                                       $"(вид: вправо {P(r)}, вверх {P(u)})");
-                    // марка — не там, где рамка её разреза (лист 14: рамка отражена вместе с моделью, а марка осталась на прежнем
-                    // месте модели) — как на листе
+                    // марка — на прежнем месте, отражённом вместе с моделью (как картинка): «Отразить проект» отражает рамку
+                    // разреза, а марку — не всегда (лист 14 Фм-1: осталась на прежнем месте модели, 210 мм на таблицу). Не
+                    // «серединой над рамкой»: линию марки вытягивают в одну сторону (лист 17 СЖм-4 — сдвиг на 32 мм, отметка
+                    // ушла на стрелку)
+                    var was = state.Marks.FirstOrDefault(m => m.Id == viewer.Id);
+                    if (was?.Box == null)
+                    {
+                        // файл прежней сборки — места марки нет: не трогать, в итог, если далеко от рамки
+                        var cb0 = section.CropBox;
+                        var k0 = Corners(cb0.Transform, cb0.Min, cb0.Max).ToList();
+                        var m0 = b == null ? null : Corners(b.Transform, b.Min, b.Max).ToList();
+                        var far = m0 == null ? 0 : ((m0.Min(p => p.DotProduct(r)) + m0.Max(p => p.DotProduct(r))) / 2 -
+                                                    (k0.Min(p => p.DotProduct(r)) + k0.Max(p => p.DotProduct(r))) / 2) * mm;
+                        _report.Debug.Add(head + $"места до отражения нет (запомнено прежней сборкой) — не тронута; от рамки {far:0.#} мм листа");
+                        if (Math.Abs(far) >= 15)
+                            _report.Add(view, viewer.Id, "марка разреза «" + section.Name + "»",
+                                        $"от середины своего разреза {far:0.#} мм листа — проверьте (места до отражения нет: запомните отражение заново)");
+                        continue;
+                    }
+                    var expected = Map((was.Box[0] + was.Box[1]) / 2);
                     double Off()
                     {
                         var bb = viewer.get_BoundingBox(view);
-                        var cb = section.CropBox;
                         if (bb == null) return 0;
-                        var m = Corners(bb.Transform, bb.Min, bb.Max).ToList();
-                        var k = Corners(cb.Transform, cb.Min, cb.Max).ToList();
-                        return ((m.Min(p => p.DotProduct(r)) + m.Max(p => p.DotProduct(r))) / 2 -
-                                (k.Min(p => p.DotProduct(r)) + k.Max(p => p.DotProduct(r))) / 2) * mm;
+                        return (bb.Transform.OfPoint((bb.Min + bb.Max) / 2) - expected).DotProduct(r) * mm;
                     }
                     var off = Off();
-                    if (Math.Abs(off) < 15) continue;
+                    if (Math.Abs(off) < 3)
+                    {
+                        _report.Debug.Add(head + $"на отражённом прежнем месте (разница {off:0.#} мм листа) — не тронута");
+                        continue;
+                    }
                     KeepMark(view, state, viewer, section, head, off, Off);
                 }
             }
@@ -499,20 +517,20 @@ namespace RASv2.BlockMirrorRotation.Revit
                     {
                         st.Commit();
                         _report.SectionMarks++;
-                        _report.Debug.Add(head + $"марка от рамки в {off:0.#} мм листа — как на листе: сдвиг ({dx:0.#}; {dy:0.#}) мм листа" +
+                        _report.Debug.Add(head + $"марка от отражённого прежнего места в {off:0.#} мм листа — сдвиг ({dx:0.#}; {dy:0.#}) мм листа" +
                                           (cropMoved ? ", рамка разреза сдвинулась вместе с ней — возвращена" : "") +
-                                          $"; теперь от рамки {measure():0.#} мм");
+                                          $"; теперь {measure():0.#} мм");
                         return;
                     }
                     st.RollBack();
                     var why = !same ? "разрез меняется" : $"встала мимо на ({miss:0.#}; {missUp:0.#}) мм";
-                    _report.Add(view, viewer.Id, "марка разреза «" + section.Name + "»", $"не над своим разрезом ({off:0.#} мм листа) — не поправлена: {why}");
-                    _report.Debug.Add(head + $"как на листе (сдвиг ({dx:0.#}; {dy:0.#}) мм) не вышло — {why}" + (cropMoved ? "; рамка двигалась вместе с маркой" : ""));
+                    _report.Add(view, viewer.Id, "марка разреза «" + section.Name + "»", $"не на отражённом прежнем месте ({off:0.#} мм листа) — не поправлена: {why}");
+                    _report.Debug.Add(head + $"на отражённое прежнее место (сдвиг ({dx:0.#}; {dy:0.#}) мм) не вышло — {why}" + (cropMoved ? "; рамка двигалась вместе с маркой" : ""));
                 }
                 catch (Autodesk.Revit.Exceptions.ApplicationException ex)
                 {
                     if (st.HasStarted() && !st.HasEnded()) st.RollBack();
-                    _report.Add(view, viewer.Id, "марка разреза «" + section.Name + "»", $"не над своим разрезом ({off:0.#} мм листа) — не поправлена: {ex.Message.Split('\n')[0]}");
+                    _report.Add(view, viewer.Id, "марка разреза «" + section.Name + "»", $"не на отражённом прежнем месте ({off:0.#} мм листа) — не поправлена: {ex.Message.Split('\n')[0]}");
                 }
             }
         }
@@ -1891,6 +1909,12 @@ namespace RASv2.BlockMirrorRotation.Revit
                     points.AddRange(new[] { plane.BubbleEnd, plane.FreeEnd });
                 else if (e is CurveElement curve && curve.GeometryCurve != null)
                     points.AddRange(curve.GeometryCurve.Tessellate());
+                else if (e is Autodesk.Revit.DB.Structure.Rebar rebar)
+                {
+                    // грань стержня: по ссылке Revit геометрию не отдаёт (прогон 26.11 11:23 — понято 1 размер из 47) — та же
+                    // ссылка в геометрии стержня на этом виде
+                    Collect(RebarObject(rebar, view, r), points);
+                }
                 else
                 {
                     Collect(e.GetGeometryObjectFromReference(r), points);
@@ -1912,6 +1936,74 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (points.Count == 0) return null;
             var values = points.Select(p => p.DotProduct(across)).ToList();
             return new[] { values.Min(), values.Max() };
+        }
+
+        /// <summary>Грань или ребро стержня с той же ссылкой — в геометрии стержня на виде; нет — по ссылке; null.</summary>
+        private GeometryObject RebarObject(Autodesk.Revit.DB.Structure.Rebar rebar, View view, Reference r)
+        {
+            string key;
+            try { key = r.ConvertToStableRepresentation(_doc); }
+            catch (Autodesk.Revit.Exceptions.ApplicationException) { return null; }
+            GeometryObject found = null;
+            void Walk(GeometryElement ge)
+            {
+                if (ge == null) return;
+                foreach (var g in ge)
+                {
+                    if (found != null) return;
+                    switch (g)
+                    {
+                        case Solid solid:
+                            foreach (Face f in solid.Faces)
+                                if (Same(f.Reference)) { found = f; return; }
+                            foreach (Edge edge in solid.Edges)
+                                if (Same(edge.Reference)) { found = edge; return; }
+                            break;
+                        case Curve c when Same(c.Reference):
+                            found = c;
+                            return;
+                        case GeometryInstance gi:
+                            Walk(gi.GetInstanceGeometry());
+                            break;
+                    }
+                }
+            }
+            bool Same(Reference x)
+            {
+                if (x == null) return false;
+                try { return x.ConvertToStableRepresentation(_doc) == key; }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { return false; }
+            }
+            try
+            {
+                Walk(rebar.get_Geometry(new Options { View = view, ComputeReferences = true, IncludeNonVisibleObjects = true }));
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                // геометрии на виде нет — по ссылке
+            }
+            if (found != null) return found;
+            try { return rebar.GetGeometryObjectFromReference(r); }
+            catch (Autodesk.Revit.Exceptions.ApplicationException) { return null; }
+        }
+
+        /// <summary>Для разбора: что прочитано по ссылке — вид геометрии и размах вдоль линии размера, мм.</summary>
+        private string Explain(View view, Reference r, XYZ d)
+        {
+            try
+            {
+                var e = _doc.GetElement(r.ElementId);
+                var code = r.ConvertToStableRepresentation(_doc);
+                code = code.Substring(Math.Max(0, code.IndexOf(':')));
+                var g = e is Autodesk.Revit.DB.Structure.Rebar rb ? RebarObject(rb, view, r) : e?.GetGeometryObjectFromReference(r);
+                var span = Span(view, r, d);
+                return $"{e?.Category?.Name ?? "—"} {RevitCompat.Value(r.ElementId)}{code}: {g?.GetType().Name ?? "геометрии нет"}" +
+                       (span == null ? "" : $", размах {(span[1] - span[0]) * 304.8:0.#} мм");
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                return "ссылка не прочитана — " + ex.Message.Split('\n')[0];
+            }
         }
 
         private static void Collect(GeometryObject g, List<XYZ> points)
@@ -2060,6 +2152,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                         replaced++;
                     }
                     how = (how.Length > 0 ? how + "; " : understood ? "" : "геометрия граней не понята; ") + $"другая грань пары: {replaced}";
+                    if (!understood)
+                        _report.Debug.Add(head + "ссылки: " + string.Join(" | ", list.Select(x => Explain(view, x, d))));
                 }
             }
             catch (Autodesk.Revit.Exceptions.ApplicationException ex)
@@ -2696,10 +2790,24 @@ namespace RASv2.BlockMirrorRotation.Revit
                     new SheetBox(whole.X1 - 12, whole.Y0, whole.X1, whole.Y1)
                 };
                 var vname = viewer.get_Parameter(BuiltInParameter.VIEW_NAME)?.AsString() ?? viewer.Name;
+                // до отражения — концы прежней марки (картинка отражена: левый конец теперь — бывший правый); не запомнено —
+                // далеко, налезание на конец марки всегда новое
+                SheetBox[] was = null;
+                var wm = state.Marks.FirstOrDefault(m => m.Id == viewer.Id);
+                if (wm?.Box != null)
+                {
+                    var wb = Before(Corners8(wm.Box));
+                    was = wb.Width <= 24 ? new[] { wb } : new[]
+                    {
+                        new SheetBox(wb.X0, wb.Y0, wb.X0 + 12, wb.Y1),
+                        new SheetBox(wb.X1 - 12, wb.Y0, wb.X1, wb.Y1)
+                    };
+                    if (was.Length == 2 && MapVector(state.Right).DotProduct(r) < 0) was = new[] { was[1], was[0] };
+                    if (was.Length != ends.Length) was = null;
+                }
                 for (var i = 0; i < ends.Length; i++)
-                    // «до отражения» — далеко: налезание на конец марки разреза всегда новое
                     items.Add(new LayoutItem { Key = "в" + RevitCompat.Value(viewer.Id) + "." + i, What = "марка разреза «" + vname + "»", Now = ends[i],
-                                               Before = new SheetBox(-1e9, -1e9, -1e9 + 1, -1e9 + 1) });
+                                               Before = was != null ? was[i] : new SheetBox(-1e9, -1e9, -1e9 + 1, -1e9 + 1) });
             }
             var clashes = SheetLayout.NewClashes(items, 0.5);
             var left = new List<LayoutClash>();

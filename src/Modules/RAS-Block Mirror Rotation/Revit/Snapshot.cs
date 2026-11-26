@@ -135,6 +135,9 @@ namespace RASv2.BlockMirrorRotation.Revit
         public List<DimensionState> Dimensions = new List<DimensionState>();
         public List<TextState> Texts = new List<TextState>();
         public List<OtherState> Others = new List<OtherState>();
+        // марки разрезов на разрезах, фасадах и узлах — габарит на виде до отражения (26.11.2026, лист 17: марка 1-1 вытянута
+        // в одну сторону — «серединой над рамкой» сдвигало её на 32 мм); после отражения марка — на отражённое прежнее место
+        public List<OtherState> Marks = new List<OtherState>();
     }
 
     /// <summary>
@@ -340,6 +343,21 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
             v.Others.RemoveAll(o => o == null);
+            if (!(view is ViewPlan))
+            {
+                foreach (var e in new FilteredElementCollector(doc, view.Id).OfCategory(BuiltInCategory.OST_Viewers).WhereElementIsNotElementType())
+                {
+                    try
+                    {
+                        var mark = OtherOf(e, view);
+                        if (mark != null) v.Marks.Add(mark);
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                    {
+                        skipped.Add($"{view.Name}: марка разреза {RevitCompat.Value(e.Id)} не запомнена — {ex.Message}");
+                    }
+                }
+            }
             return v;
         }
 
