@@ -2270,9 +2270,10 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Надписи сегментов построенного заново размера — по оригиналу: середина сегмента + отражённый сдвиг надписи от
         /// середины сегмента до отражения (пары сегментов — по отражённой середине, каждый прежний один раз: порядок сегментов
         /// у нового размера Revit выбирает сам — лист 14, «лесенка»). Записываются для сверки в конце вида. −1 — не запомнено.
-        /// Отражается надпись целиком, а не её точка: точка надписи Revit — у низа текста, текст отражением не переворачивается;
+        /// Отражается надпись целиком, а не её точка: точка надписи Revit — на линии, текст — с отступом в сторону своего «верха», текст отражением не переворачивается;
         /// где «верх» текста после отражения смотрит в другую сторону (вертикальные размеры при отражении по ширине), точка
-        /// сдвигается на высоту текста (26.11.2026, лист 17: «100x13=1300» легла на линию размера).
+        /// сдвигается на высоту текста и два отступа (26.11.2026, лист 17: «100x13=1300» легла на линию размера; прогон 14:10 — без
+        /// отступа поперёк линии).
         /// </summary>
         private int SnapshotTexts(View view, ViewState state, Dimension created, DimensionState s)
         {
@@ -2286,8 +2287,20 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var upNow = TextUp(line.Direction, view.RightDirection, view.UpDirection);
                 var d0 = MapVector(line.Direction);
                 var upWas = MapVector(TextUp(d0, state.Right, state.Up));
-                // половина высоты текста — в футах модели на виде
-                var half = Snapshot.TextSizeOf(_doc.GetElement(created.GetTypeId())) / 304.8 * Math.Max(1, view.Scale) / 2;
+                // от точки надписи до середины текста: отступ текста от линии (тип размера, «Смещение текста») + половина высоты,
+                // в футах модели на виде (прогон 14:10: без отступа надпись легла поперёк линии)
+                var type = _doc.GetElement(created.GetTypeId());
+                var gap = 1.0;
+                try
+                {
+                    var p = type?.get_Parameter(BuiltInParameter.TEXT_DIST_TO_LINE);
+                    if (p != null && p.HasValue) gap = p.AsDouble() * 304.8;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // нет параметра — 1 мм
+                }
+                var half = (gap + Snapshot.TextSizeOf(type) / 2) / 304.8 * Math.Max(1, view.Scale);
                 flip = (upWas - upNow) * half;
             }
             var moved = 0;
@@ -2734,12 +2747,17 @@ namespace RASv2.BlockMirrorRotation.Revit
                             var corners = TextCorners(text.Coord, text.BaseDirection, text.UpDirection, text.Width * Math.Max(1, view.Scale),
                                                       text.Height * Math.Max(1, view.Scale), text.HorizontalAlignment);
                             SheetBox? before = null;
+                            SheetBox? expected = null;
                             if (texts.TryGetValue(text.Id, out var ts) && ts.Width > 0 && ts.Up != null)
-                                before = Before(TextCorners(ts.Coord, ts.Base, ts.Up, ts.Width, ts.Height,
-                                                            ts.Align >= 0 ? (HorizontalTextAlignment)ts.Align : text.HorizontalAlignment));
+                            {
+                                var was = TextCorners(ts.Coord, ts.Base, ts.Up, ts.Width, ts.Height,
+                                                      ts.Align >= 0 ? (HorizontalTextAlignment)ts.Align : text.HorizontalAlignment).ToList();
+                                before = Before(was);
+                                expected = Now(was.Select(Map));
+                            }
                             var key = "т" + RevitCompat.Value(text.Id);
                             items.Add(new LayoutItem { Key = key, What = "текст «" + Short(text.Text) + "»", Now = Now(corners), Before = before,
-                                                       Movable = text.GetLeaders().Count == 0 });
+                                                       Expected = expected, Movable = text.GetLeaders().Count == 0 });
                             elements[key] = text;
                             break;
                         }
@@ -2762,11 +2780,16 @@ namespace RASv2.BlockMirrorRotation.Revit
                             var size = Snapshot.TextSizeOf(_doc.GetElement(spot.GetTypeId()));
                             var value = ValueOf(spot);
                             SheetBox? before = null;
+                            SheetBox? expected = null;
                             var ss = _newSpots.TryGetValue(spot.Id, out var ns) ? ns : spots.TryGetValue(spot.Id, out var os) ? os : null;
-                            if (ss?.Text != null) before = Before(TextAround(ss.Text, state.Right, state.Up, ss.Value ?? value, size / mm, false));
+                            if (ss?.Text != null)
+                            {
+                                before = Before(TextAround(ss.Text, state.Right, state.Up, ss.Value ?? value, size / mm, false));
+                                expected = Now(TextAround(Map(ss.Text), r, u, ss.Value ?? value, size / mm, false));
+                            }
                             var skey = "о" + RevitCompat.Value(spot.Id);
                             items.Add(new LayoutItem { Key = skey, What = "отметка «" + value + "»",
-                                                       Now = Now(TextAround(tp, r, u, value, size / mm, false)), Before = before,
+                                                       Now = Now(TextAround(tp, r, u, value, size / mm, false)), Before = before, Expected = expected,
                                                        Movable = true, AllowY = view is ViewPlan });
                             elements[skey] = spot;
                             break;
@@ -2843,7 +2866,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             foreach (var c in clashes)
             {
                 if (!c.A.Now.Overlaps(c.B.Now, 0.5)) continue;
-                var moving = c.A.Movable ? c.A : c.B.Movable ? c.B : null;
+                // двигается подвижная, которая сама не на своём отражённом месте; обе на месте — не двигать, в итог
+                var moving = c.A.Movable && !SheetLayout.AtPlace(c.A) ? c.A : c.B.Movable && !SheetLayout.AtPlace(c.B) ? c.B : null;
                 var move = moving == null ? null : SheetLayout.Escape(moving, items, 10, 1, 0.5);
                 if (move == null || !elements.TryGetValue(moving.Key, out var el))
                 {

@@ -153,6 +153,15 @@ namespace RASv2.Tests
                 var moved = new LayoutItem { Key = "отметка", Now = new SheetBox(5, 0, 15, 3), Before = spot.Before };
                 Check(SheetLayout.NewClashes(new[] { moved, mark }, 0.2, flipX: true).Count == 1, "сдвинутая на 5 мм — не найдено");
             });
+            yield return Case("лист: надпись на своём отражённом месте — на месте, ушедшая — нет", () =>
+            {
+                var spot = new LayoutItem { Key = "отметка", Now = new SheetBox(0, 0, 10, 3), Expected = new SheetBox(0.8, 0.2, 10.8, 3.2) };
+                Check(SheetLayout.AtPlace(spot), "на месте — посчитана ушедшей");
+                spot.Expected = new SheetBox(7, 0, 17, 3);
+                Check(!SheetLayout.AtPlace(spot), "ушедшая на 7 мм — посчитана на месте");
+                spot.Expected = null;
+                Check(!SheetLayout.AtPlace(spot), "без места — посчитана на месте");
+            });
             yield return Case("лист: подвижная надпись отходит наименьшим сдвигом и не ложится на третью", () =>
             {
                 var dim = new LayoutItem { Key = "размер", Now = new SheetBox(0, 0, 3, 20) };

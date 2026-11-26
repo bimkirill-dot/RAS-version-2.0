@@ -37,6 +37,8 @@ namespace RASv2.BlockMirrorRotation.Logic
         public SheetBox Now;
         // до отражения — те же надписи и размеры (null — не запомнено, файл прежней сборки)
         public SheetBox? Before;
+        // где надпись была бы, если отразить её вместе с чертежом, как картинку (сейчас, оси листа); null — не известно
+        public SheetBox? Expected;
         public bool Movable;
         // куда можно двигать: по ширине, по высоте листа (отметка на разрезе — только по ширине: высота — её значение)
         public bool AllowX = true, AllowY = true;
@@ -78,6 +80,14 @@ namespace RASv2.BlockMirrorRotation.Logic
                 }
             return result;
         }
+
+        /// <summary>
+        /// Надпись стоит на своём отражённом месте (середина — до tolerance мм): её не двигать — налезание тогда не от неё
+        /// (26.11.2026, лист 17: отметка «-4,300» на своём месте отодвигалась на стрелку марки разреза).
+        /// </summary>
+        public static bool AtPlace(LayoutItem item, double tolerance = 1.5) =>
+            item.Expected.HasValue && Math.Abs(item.Now.CenterX - item.Expected.Value.CenterX) < tolerance &&
+            Math.Abs(item.Now.CenterY - item.Expected.Value.CenterY) < tolerance;
 
         /// <summary>Пара стоит друг относительно друга как до отражения (середины, с учётом отражения картинки), до same мм.</summary>
         public static bool Kept(LayoutItem a, LayoutItem b, bool flipX, bool flipY, double same)
