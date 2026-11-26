@@ -57,8 +57,13 @@ namespace RASv2.BlockMirrorRotation.Logic
         /// <summary>
         /// Налезания, которых не было до отражения: пара налезает сейчас, а до отражения у обеих есть место и они не налезали.
         /// Нет места до отражения хотя бы у одной (файл прежней сборки) — не понять, было ли: пара пропускается.
+        /// Пара стоит друг относительно друга как до отражения (с учётом отражения: flipX, flipY — картинка вида отражена по
+        /// ширине, по высоте; расхождение меньше same мм) — налезание не новое, даже если прямоугольники до отражения не
+        /// пересекались: прямоугольники надписей — оценка, вплотную стоявшие надписи иначе «налезают» (26.11.2026, лист 17:
+        /// отметка «-4,300» у конца марки 1-1 — отодвинута на её стрелку).
         /// </summary>
-        public static List<LayoutClash> NewClashes(IList<LayoutItem> items, double gap = 0.2)
+        public static List<LayoutClash> NewClashes(IList<LayoutItem> items, double gap = 0.2, bool flipX = false, bool flipY = false,
+                                                   double same = 1.5)
         {
             var result = new List<LayoutClash>();
             for (var i = 0; i < items.Count; i++)
@@ -68,9 +73,21 @@ namespace RASv2.BlockMirrorRotation.Logic
                     var b = items[j];
                     if (!a.Now.Overlaps(b.Now, gap)) continue;
                     if (!a.Before.HasValue || !b.Before.HasValue || a.Before.Value.Overlaps(b.Before.Value, gap)) continue;
+                    if (Kept(a, b, flipX, flipY, same)) continue;
                     result.Add(new LayoutClash { A = a, B = b });
                 }
             return result;
+        }
+
+        /// <summary>Пара стоит друг относительно друга как до отражения (середины, с учётом отражения картинки), до same мм.</summary>
+        public static bool Kept(LayoutItem a, LayoutItem b, bool flipX, bool flipY, double same)
+        {
+            if (!a.Before.HasValue || !b.Before.HasValue) return false;
+            var wasX = (a.Before.Value.CenterX - b.Before.Value.CenterX) * (flipX ? -1 : 1);
+            var wasY = (a.Before.Value.CenterY - b.Before.Value.CenterY) * (flipY ? -1 : 1);
+            var nowX = a.Now.CenterX - b.Now.CenterX;
+            var nowY = a.Now.CenterY - b.Now.CenterY;
+            return Math.Abs(nowX - wasX) < same && Math.Abs(nowY - wasY) < same;
         }
 
         /// <summary>

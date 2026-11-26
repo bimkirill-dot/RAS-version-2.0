@@ -142,6 +142,17 @@ namespace RASv2.Tests
                 Check(clashes.Count == 1 && clashes[0].A == a && clashes[0].B == b, "налезания: " + string.Join(", ", clashes.Select(x => x.A.Key + x.B.Key)));
                 Check(!new SheetBox(0, 0, 10, 3).Overlaps(new SheetBox(10.1, 0, 20, 3)), "касание — не налезание");
             });
+            yield return Case("лист: пара стоит как до отражения (зеркально) — не новое налезание, хоть прямоугольники и пересеклись", () =>
+            {
+                // лист 17: отметка вплотную справа от конца марки; после отражения — вплотную слева, оценка прямоугольников
+                // чуть шире — пересеклись
+                var spot = new LayoutItem { Key = "отметка", Now = new SheetBox(0, 0, 10, 3), Before = new SheetBox(20.6, 0, 30, 3) };
+                var mark = new LayoutItem { Key = "марка", Now = new SheetBox(9.5, 0, 21.5, 3), Before = new SheetBox(8, 0, 20, 3) };
+                Check(SheetLayout.NewClashes(new[] { spot, mark }, 0.2, flipX: true).Count == 0, "зеркальная пара посчитана новой");
+                Check(SheetLayout.NewClashes(new[] { spot, mark }, 0.2, flipX: false).Count == 1, "без отражения — не найдено");
+                var moved = new LayoutItem { Key = "отметка", Now = new SheetBox(5, 0, 15, 3), Before = spot.Before };
+                Check(SheetLayout.NewClashes(new[] { moved, mark }, 0.2, flipX: true).Count == 1, "сдвинутая на 5 мм — не найдено");
+            });
             yield return Case("лист: подвижная надпись отходит наименьшим сдвигом и не ложится на третью", () =>
             {
                 var dim = new LayoutItem { Key = "размер", Now = new SheetBox(0, 0, 3, 20) };

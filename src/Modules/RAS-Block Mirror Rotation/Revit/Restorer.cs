@@ -2809,7 +2809,10 @@ namespace RASv2.BlockMirrorRotation.Revit
                     items.Add(new LayoutItem { Key = "в" + RevitCompat.Value(viewer.Id) + "." + i, What = "марка разреза «" + vname + "»", Now = ends[i],
                                                Before = was != null ? was[i] : new SheetBox(-1e9, -1e9, -1e9 + 1, -1e9 + 1) });
             }
-            var clashes = SheetLayout.NewClashes(items, 0.5);
+            // картинка вида отражена — по ширине и (или) по высоте листа
+            var flipX = MapVector(state.Right).DotProduct(r) < 0;
+            var flipY = MapVector(state.Up).DotProduct(u) < 0;
+            var clashes = SheetLayout.NewClashes(items, 0.5, flipX, flipY);
             var left = new List<LayoutClash>();
             foreach (var c in clashes)
             {
