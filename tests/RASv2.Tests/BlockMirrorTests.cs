@@ -131,6 +131,38 @@ namespace RASv2.Tests
                 Check(keep.SequenceEqual(new[] { 0, 1, 3, 5 }), "оставлены " + string.Join(",", keep));
                 Check(!ZeroSegments.Any(new[] { 1.0, 2.0 }, 1e-6), "нули в целом размере");
             });
+
+            yield return Case("лист: налезание, которого не было до отражения, — найдено; бывшее и до — нет", () =>
+            {
+                var a = new LayoutItem { Key = "a", Now = new SheetBox(0, 0, 10, 3), Before = new SheetBox(50, 0, 60, 3) };
+                var b = new LayoutItem { Key = "b", Now = new SheetBox(8, 1, 14, 4), Before = new SheetBox(30, 0, 36, 3) };
+                var c = new LayoutItem { Key = "c", Now = new SheetBox(100, 0, 110, 3), Before = new SheetBox(0, 0, 10, 3) };
+                var d = new LayoutItem { Key = "d", Now = new SheetBox(105, 1, 112, 4), Before = new SheetBox(5, 1, 12, 4) };
+                var clashes = SheetLayout.NewClashes(new[] { a, b, c, d });
+                Check(clashes.Count == 1 && clashes[0].A == a && clashes[0].B == b, "налезания: " + string.Join(", ", clashes.Select(x => x.A.Key + x.B.Key)));
+                Check(!new SheetBox(0, 0, 10, 3).Overlaps(new SheetBox(10.1, 0, 20, 3)), "касание — не налезание");
+            });
+            yield return Case("лист: подвижная надпись отходит наименьшим сдвигом и не ложится на третью", () =>
+            {
+                var dim = new LayoutItem { Key = "размер", Now = new SheetBox(0, 0, 3, 20) };
+                var right = new LayoutItem { Key = "марка справа", Now = new SheetBox(6, 8, 14, 11) };
+                var tag = new LayoutItem { Key = "марка", Now = new SheetBox(2, 8, 7, 11), Movable = true };
+                var move = SheetLayout.Escape(tag, new[] { dim, right, tag }, 20);
+                Check(move.HasValue, "сдвига нет");
+                var moved = tag.Now.Shift(move.Value.dx, move.Value.dy);
+                Check(!moved.Overlaps(dim.Now) && !moved.Overlaps(right.Now), "после сдвига налезает: " + moved);
+                // влево за размер — 8 мм; вверх над размером — 13; вправо за правую марку — 13
+                Check(Math.Abs(move.Value.dx + 8) < 1e-9 && move.Value.dy == 0, "сдвиг не наименьший: " + move);
+                Check(SheetLayout.Escape(tag, new[] { dim, right, tag }, 0.5) == null, "сдвиг больше предела");
+            });
+            yield return Case("размер: границы сегментов к нужным — совпавшие, сдвинутые на диаметр, пары по месту", () =>
+            {
+                // нужные: ось 0, грани 200 и 290 (сегменты 200 / 90 / 110 / 110 / 90); после отражения грани стержней — на 22 дальше
+                var targets = new[] { 0.0, 200, 290, 400, 510, 600 };
+                var now = new[] { 0.0, 200, 312, 400, 488, 600 };
+                var m = SheetLayout.MatchBoundaries(now, targets, 0.5);
+                Check(m.SequenceEqual(new[] { -1, -1, 2, -1, 4, -1 }), "пары: " + string.Join(",", m));
+            });
         }
 
         private static string Dump(GridNaming.Plan plan) =>

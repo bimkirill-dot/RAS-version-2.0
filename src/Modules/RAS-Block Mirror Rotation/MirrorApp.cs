@@ -392,6 +392,15 @@ namespace RASv2.BlockMirrorRotation
                                    $"(на прежнюю сторону листа {report.DimensionsMoved}, из них с элементами по обе стороны или снаружи и не дальше от них {report.DimensionsBoth}, из них снаружи чертежа {report.DimensionsOutside}, отражены вместе с элементами {report.DimensionsMirrored}, " +
                                    $"значения изменились {report.DimensionsChanged}), построено заново {report.DimensionsRebuilt}, текстов {report.Texts}, " +
                                    $"прочее на месте {report.Others}, осей переименовано {report.Renamed}; строк итога {report.Rows.Count + report.RowsDropped}");
+                // проверка листов (26.11.2026): по каждому листу — что осталось посмотреть, без снимков
+                journal.AppendLine($"Проверка листов: налезаний, которых не было до отражения, — отодвинуто {report.ClashesMoved}, осталось {report.ClashesLeft}; " +
+                                   $"значения размеров не как до отражения — {report.DimensionsChanged}; семейств-аннотаций, отражённых Revit, — {report.AnnotationFamilies}");
+                foreach (var g in report.Rows.Where(r => r.Problem.StartsWith("налезает") || r.Problem.StartsWith("значения изменились") ||
+                                                         r.Problem.StartsWith("семейство отражено"))
+                                             .GroupBy(r => r.Sheet))
+                    journal.AppendLine($"  лист {g.Key}: налезаний {g.Count(r => r.Problem.StartsWith("налезает"))}, " +
+                                       $"значений размеров {g.Count(r => r.Problem.StartsWith("значения изменились"))}, " +
+                                       $"семейств-аннотаций {g.Count(r => r.Problem.StartsWith("семейство отражено"))}");
                 if (p.ShotSheets != null) journal.AppendLine(Shots(app, doc, p.ShotSheets, Path.Combine(p.ShotsDir, p.AfterFolder), "Снимки листов после восстановления"));
                 foreach (var n in report.Notes) journal.AppendLine("  · " + n);
                 foreach (var r in report.Rows) journal.AppendLine($"  {r.Sheet} | {r.View} | {r.Element} | {r.Problem}");

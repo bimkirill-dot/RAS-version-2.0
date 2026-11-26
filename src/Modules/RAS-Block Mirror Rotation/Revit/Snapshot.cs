@@ -28,6 +28,9 @@ namespace RASv2.BlockMirrorRotation.Revit
         public bool FreeEnd;
         public List<XYZ> Ends = new List<XYZ>();
         public List<XYZ> Elbows = new List<XYZ>();
+        // для проверки листа после восстановления (26.11.2026): текст марки и габарит на виде (углы, модель)
+        public string Text;
+        public XYZ[] Box;
     }
 
     internal sealed class SpotState
@@ -40,6 +43,9 @@ namespace RASv2.BlockMirrorRotation.Revit
         // что показывала отметка до отражения — новая должна показать то же
         public string Value;
         public List<KeyValuePair<ElementId, object>> Parameters = new List<KeyValuePair<ElementId, object>>();
+        // для проверки листа: место текста отметки и высота текста (мм листа)
+        public XYZ Text;
+        public double TextSize;
     }
 
     internal sealed class DimensionState
@@ -94,6 +100,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// «влево» на «вправо» — надпись прижимается к другому краю рамки (24.11.2026, лист 13 Фм-1).
         /// </summary>
         public int Align = -1;
+        // рамка текста (футы модели на виде: ширина и высота листа × масштаб) — для проверки листа
+        public double Width, Height;
         public List<XYZ> Ends = new List<XYZ>();
         public List<XYZ> Elbows = new List<XYZ>();
     }
@@ -103,6 +111,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         public ElementId Id;
         public string What;
         public XYZ Center;
+        public XYZ[] Box;
     }
 
     internal sealed class ViewState
@@ -304,10 +313,10 @@ namespace RASv2.BlockMirrorRotation.Revit
                     switch (e)
                     {
                         case IndependentTag tag:
-                            v.Tags.Add(TagOf(tag));
+                            v.Tags.Add(TagOf(tag, view));
                             break;
                         case SpotDimension spot when IsSpotElevation(spot):
-                            v.Spots.Add(SpotOf(doc, spot));
+                            v.Spots.Add(SpotOf(doc, spot, view));
                             break;
                         case SpotDimension _:
                             v.Others.Add(OtherOf(e, view));
@@ -617,12 +626,21 @@ namespace RASv2.BlockMirrorRotation.Revit
         public static bool IsSpotElevation(SpotDimension spot) =>
             spot.Category != null && RevitCompat.Value(spot.Category.Id) == (long)BuiltInCategory.OST_SpotElevations;
 
-        private static TagState TagOf(IndependentTag tag)
+        private static TagState TagOf(IndependentTag tag, View view)
         {
             var t = new TagState
             {
                 Id = tag.Id, Head = tag.TagHeadPosition, Orientation = tag.TagOrientation, HasLeader = tag.HasLeader,
+                Box = BoxOf(tag, view),
             };
+            try
+            {
+                t.Text = tag.TagText;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                // текст не читается — для проверки листа по длине нет
+            }
             try
             {
                 t.Angle = tag.RotationAngle;
@@ -642,12 +660,13 @@ namespace RASv2.BlockMirrorRotation.Revit
             return t;
         }
 
-        private static SpotState SpotOf(Document doc, SpotDimension spot)
+        private static SpotState SpotOf(Document doc, SpotDimension spot, View view)
         {
             var refs = spot.References;
             var s = new SpotState
             {
-                Id = spot.Id, TypeId = spot.GetTypeId(), Origin = spot.Origin,
+                Id = spot.Id, TypeId = spot.GetTypeId(), Origin = spot.Origin, Text = Try(() => spot.TextPosition),
+                TextSize = TextSizeOf(doc.GetElement(spot.GetTypeId())),
                 Reference = refs != null && refs.Size > 0 ? refs.get_Item(0).ConvertToStableRepresentation(doc) : null,
                 LeaderEnd = Try(() => spot.LeaderEndPosition),
                 Shoulder = Try(() => spot.LeaderHasShoulder ? spot.LeaderShoulderPosition : null),
@@ -725,6 +744,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 // размеры не читаются — опора в Coord, как было
             }
             t.Align = (int)text.HorizontalAlignment;
+            t.Width = width;
+            t.Height = height;
             t.RefB = text.HorizontalAlignment == HorizontalTextAlignment.Left ? width / 2
                 : text.HorizontalAlignment == HorizontalTextAlignment.Right ? -width / 2 : 0;
             if (anchor != null)
@@ -806,7 +827,44 @@ namespace RASv2.BlockMirrorRotation.Revit
         {
             var box = e.get_BoundingBox(view);
             if (box == null) return null;
-            return new OtherState { Id = e.Id, What = Describe(e), Center = (box.Min + box.Max) / 2 };
+            return new OtherState { Id = e.Id, What = Describe(e), Center = (box.Min + box.Max) / 2, Box = BoxOf(e, view) };
+        }
+
+        /// <summary>Габарит элемента на виде — два угла в координатах модели (с учётом Transform габарита); нет — null.</summary>
+        public static XYZ[] BoxOf(Element e, View view)
+        {
+            try
+            {
+                var b = e.get_BoundingBox(view);
+                if (b == null) return null;
+                double x0 = double.MaxValue, y0 = double.MaxValue, z0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue, z1 = double.MinValue;
+                for (var k = 0; k < 8; k++)
+                {
+                    var p = b.Transform.OfPoint(new XYZ((k & 1) == 0 ? b.Min.X : b.Max.X, (k & 2) == 0 ? b.Min.Y : b.Max.Y, (k & 4) == 0 ? b.Min.Z : b.Max.Z));
+                    x0 = Math.Min(x0, p.X); y0 = Math.Min(y0, p.Y); z0 = Math.Min(z0, p.Z);
+                    x1 = Math.Max(x1, p.X); y1 = Math.Max(y1, p.Y); z1 = Math.Max(z1, p.Z);
+                }
+                return new[] { new XYZ(x0, y0, z0), new XYZ(x1, y1, z1) };
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Высота текста типа (размера, отметки) — мм листа; нет — 2,5.</summary>
+        public static double TextSizeOf(Element type)
+        {
+            try
+            {
+                var p = type?.get_Parameter(BuiltInParameter.TEXT_SIZE);
+                if (p != null && p.HasValue && p.AsDouble() > 0) return p.AsDouble() * 304.8;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                // нет параметра — по умолчанию
+            }
+            return 2.5;
         }
 
         public static string Describe(Element e)
