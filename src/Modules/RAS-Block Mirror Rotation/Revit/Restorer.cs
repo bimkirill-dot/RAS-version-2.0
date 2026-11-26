@@ -2194,7 +2194,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                         return dim;
                     }
                     PairTexts(created, s);
-                    var placed = SnapshotTexts(view, created, s);
+                    var placed = SnapshotTexts(view, state, created, s);
                     var deleted = DeleteOld(view, dim, dim.Id);
                     if (deleted != null)
                     {
@@ -2270,19 +2270,32 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Надписи сегментов построенного заново размера — по оригиналу: середина сегмента + отражённый сдвиг надписи от
         /// середины сегмента до отражения (пары сегментов — по отражённой середине, каждый прежний один раз: порядок сегментов
         /// у нового размера Revit выбирает сам — лист 14, «лесенка»). Записываются для сверки в конце вида. −1 — не запомнено.
+        /// Отражается надпись целиком, а не её точка: точка надписи Revit — у низа текста, текст отражением не переворачивается;
+        /// где «верх» текста после отражения смотрит в другую сторону (вертикальные размеры при отражении по ширине), точка
+        /// сдвигается на высоту текста (26.11.2026, лист 17: «100x13=1300» легла на линию размера).
         /// </summary>
-        private int SnapshotTexts(View view, Dimension created, DimensionState s)
+        private int SnapshotTexts(View view, ViewState state, Dimension created, DimensionState s)
         {
             var segs = new List<DimensionSegment>();
             foreach (DimensionSegment seg in created.Segments) segs.Add(seg);
             if (segs.Count == 0 || segs.Count != s.Texts.Count || s.Texts.Any(t => t.Origin == null || t.Text == null)) return -1;
             var pairs = Pairs(segs.Select(g => g.Origin).ToList(), s.Texts.Select(t => Map(t.Origin)).ToList());
+            var flip = XYZ.Zero;
+            if (created.Curve is Line line && state.Right != null && state.Up != null)
+            {
+                var upNow = TextUp(line.Direction, view.RightDirection, view.UpDirection);
+                var d0 = MapVector(line.Direction);
+                var upWas = MapVector(TextUp(d0, state.Right, state.Up));
+                // половина высоты текста — в футах модели на виде
+                var half = Snapshot.TextSizeOf(_doc.GetElement(created.GetTypeId())) / 304.8 * Math.Max(1, view.Scale) / 2;
+                flip = (upWas - upNow) * half;
+            }
             var moved = 0;
             for (var i = 0; i < segs.Count; i++)
             {
                 if (pairs[i] < 0) continue;
                 var was = s.Texts[pairs[i]];
-                var target = segs[i].Origin + (Map(was.Text) - Map(was.Origin));
+                var target = segs[i].Origin + (Map(was.Text) - Map(was.Origin)) + flip;
                 try
                 {
                     segs[i].TextPosition = target;
@@ -2295,6 +2308,19 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
             return moved;
+        }
+
+        /// <summary>
+        /// «Верх» текста размера с линией вдоль d: Revit пишет слева направо или снизу вверх — верх у горизонтального размера —
+        /// «вверх» вида, у вертикального — «влево».
+        /// </summary>
+        private static XYZ TextUp(XYZ d, XYZ right, XYZ up)
+        {
+            var x = d.DotProduct(right);
+            var y = d.DotProduct(up);
+            if (x < -1e-6 || Math.Abs(x) <= 1e-6 && y < 0) { x = -x; y = -y; }
+            // поворот направления чтения на 90° против часовой в осях вида
+            return right * -y + up * x;
         }
 
         /// <summary>Тексты сегментов (замена значения, префикс, суффикс, над, под) — из оригинала, сегменты в парах по месту.</summary>
