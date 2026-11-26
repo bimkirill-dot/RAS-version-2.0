@@ -387,7 +387,7 @@ a.head-btn + .head-btn { margin-left: 8px; }
 .h-kind.h-problem { background: var(--active-bg); color: var(--active); }
 .h-open { margin-left: 8px; font-size: 12px; }
 /* документ модуля на странице — «Регламент» */
-.doc-page { max-width: 900px; }
+.doc-page { max-width: 1100px; margin: 0 auto; }
 .doc-actions { display: flex; justify-content: flex-end; margin: -6px 0 6px; }
 .doc { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 28px 22px; line-height: 1.55; font-size: 14.5px; }
 .doc h1 { font-size: 22px; margin: 18px 0 6px; }
