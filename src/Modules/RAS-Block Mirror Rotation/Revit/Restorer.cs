@@ -2291,6 +2291,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 d = line.Direction.Normalize();
                 upNow = TextUp(d, view.RightDirection, view.UpDirection);
                 upWas = MapVector(TextUp(MapVector(d), state.Right, state.Up));
+                _report.Debug.Add($"надписи размера | {view.Name} | {RevitCompat.Value(created.Id)} | верх текста до·после {upWas.DotProduct(upNow):0.##}, " +
+                                  $"вглубь {upWas.DotProduct(view.ViewDirection):0.##}");
             }
             var moved = 0;
             // допуск «надпись на своём обычном месте» — 0,5 мм листа
@@ -2304,10 +2306,12 @@ namespace RASv2.BlockMirrorRotation.Revit
                 // как поставил Revit: сдвинутую Revit рисует с выноской (27.11.2026, лист 17: «100x13=1300» с выноской
                 // поперёк текста); так же Revit оставляет надписи размеров, отражённых вместе с моделью
                 if (d != null && AtDefault(view, state, d, segs[i], off, tol)) continue;
-                // меняется только часть сдвига поперёк линии; остальное (вдоль линии и глубина вида) — как есть: без глубины
-                // надписи длинных цепочек уезжали на выносках далеко вниз (27.11.2026, лист 14, прогон 15:58)
-                var target = d == null ? segs[i].Origin + off
-                    : segs[i].Origin + off + upNow * (off.DotProduct(upWas) - off.DotProduct(upNow));
+                // «верх» текста после отражения развернулся (вертикальные при отражении по ширине) — часть сдвига поперёк линии
+                // (в плоскости вида) на другую сторону; иначе — весь отражённый сдвиг как есть. Только знак: поправка по
+                // «верху до отражения» тянула глубину вида — надписи длинных цепочек уезжали на выносках вниз (27.11.2026,
+                // лист 14, прогоны 15:58 и 16:09)
+                var turned = d != null && upWas.DotProduct(upNow) < 0;
+                var target = turned ? segs[i].Origin + off - upNow * (2 * off.DotProduct(upNow)) : segs[i].Origin + off;
                 try
                 {
                     segs[i].TextPosition = target;
