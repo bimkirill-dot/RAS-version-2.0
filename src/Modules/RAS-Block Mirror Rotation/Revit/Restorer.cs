@@ -2693,9 +2693,10 @@ namespace RASv2.BlockMirrorRotation.Revit
                 {
                     _report.AnnotationFamilies++;
                     var back = UnmirrorAnnotation(view, state, fi, s);
-                    _report.Add(view, fi.Id, $"{fi.Category?.Name} «{fi.Symbol?.FamilyName}»", back
-                        ? "семейство было отражено Revit (текст вверх ногами) — отражено обратно на своём месте; проверьте выноску"
-                        : "семейство отражено Revit — текст может быть перевёрнут, выноска косой; вернуть не вышло — проверьте");
+                    if (back != 2)
+                        _report.Add(view, fi.Id, $"{fi.Category?.Name} «{fi.Symbol?.FamilyName}»", back == 1
+                            ? "семейство было отражено Revit (текст вверх ногами) — отражено обратно на своём месте; проверьте выноску"
+                            : "семейство отражено Revit — текст может быть перевёрнут, выноска косой; вернуть не вышло — проверьте");
                 }
                 else if (before >= 0 && after >= 0 && before != after)
                     _report.Add(view, fi.Id, $"{fi.Category?.Name} «{fi.Symbol?.FamilyName}»",
@@ -2723,14 +2724,14 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Типовая аннотация, отражённая Revit вместе с моделью, — отразить ещё раз плоскостью через её отражённое прежнее место
         /// (середину) поперёк той оси вида, по которой отражена картинка: стоит там же, текст читается, как до отражения
         /// (27.11.2026, лист 17: «шаг хомутов» вверх ногами; разработчик: «перевёрнутый»). Revit не даёт или картинка не
-        /// отражена по одной оси — false.
+        /// отражена по одной оси — 0; отражена обратно — 1; текст поперёк оси отражения (Revit отразил правильно) — 2.
         /// </summary>
-        private bool UnmirrorAnnotation(View view, ViewState state, FamilyInstance fi, OtherState s)
+        private int UnmirrorAnnotation(View view, ViewState state, FamilyInstance fi, OtherState s)
         {
             var head = $"аннотация | {view.Name} | {RevitCompat.Value(fi.Id)} | ";
             try
             {
-                if (s.Center == null || state.Right == null || state.Up == null) return false;
+                if (s.Center == null || state.Right == null || state.Up == null) return 0;
                 var r = view.RightDirection;
                 var u = view.UpDirection;
                 var flipX = MapVector(state.Right).DotProduct(r) < 0;
@@ -2738,13 +2739,23 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (flipX == flipY)
                 {
                     _report.Debug.Add(head + "картинка вида не отражена по одной оси — не трогаю");
-                    return false;
+                    return 0;
+                }
+                // текст поперёк оси отражения (горизонтальный при отражении по ширине) Revit отражает сам правильно: читается,
+                // полка и выноска — картинкой (27.11.2026, лист 14: «Шаг хомутов» после обратного отражения — «не в ту
+                // сторону»); вверх ногами — только текст вдоль оси (лист 17, вертикальный)
+                var n = flipX ? r : u;
+                var hand = fi.HandOrientation;
+                if (hand != null && hand.GetLength() > Eps && Math.Abs(hand.Normalize().DotProduct(n)) > 0.5)
+                {
+                    _report.Debug.Add(head + "текст поперёк оси отражения — Revit отразил правильно, не трогаю");
+                    return 2;
                 }
                 var ids = new List<ElementId> { fi.Id };
                 if (!ElementTransformUtils.CanMirrorElements(_doc, ids))
                 {
                     _report.Debug.Add(head + "Revit не даёт отразить");
-                    return false;
+                    return 0;
                 }
                 var pinned = fi.Pinned;
                 using (var st = new SubTransaction(_doc))
@@ -2753,7 +2764,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     try
                     {
                         if (pinned) fi.Pinned = false;
-                        ElementTransformUtils.MirrorElements(_doc, ids, Plane.CreateByNormalAndOrigin(flipX ? r : u, Map(s.Center)), false);
+                        ElementTransformUtils.MirrorElements(_doc, ids, Plane.CreateByNormalAndOrigin(n, Map(s.Center)), false);
                         if (pinned && _doc.GetElement(fi.Id) is Element again) again.Pinned = true;
                         st.Commit();
                     }
@@ -2761,17 +2772,17 @@ namespace RASv2.BlockMirrorRotation.Revit
                     {
                         st.RollBack();
                         _report.Debug.Add(head + "отразить обратно не вышло — " + ex.Message.Split('\n')[0]);
-                        return false;
+                        return 0;
                     }
                 }
                 _report.Debug.Add(head + "отражена обратно " + (flipX ? "поперёк ширины" : "поперёк высоты") + " вида" +
                                   (pinned ? " (была закреплена — закреплена снова)" : ""));
-                return true;
+                return 1;
             }
             catch (Exception ex)
             {
                 _report.Debug.Add(head + "не вышло — " + ex.Message.Split('\n')[0]);
-                return false;
+                return 0;
             }
         }
 
