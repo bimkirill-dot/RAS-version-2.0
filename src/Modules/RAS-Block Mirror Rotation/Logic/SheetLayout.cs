@@ -26,6 +26,12 @@ namespace RASv2.BlockMirrorRotation.Logic
 
         public SheetBox Shift(double dx, double dy) => new SheetBox(X0 + dx, Y0 + dy, X1 + dx, Y1 + dy);
 
+        /// <summary>Площадь перекрытия (мм²); нет перекрытия — 0.</summary>
+        public double Overlap(SheetBox o) =>
+            Math.Max(0, Math.Min(X1, o.X1) - Math.Max(X0, o.X0)) * Math.Max(0, Math.Min(Y1, o.Y1) - Math.Max(Y0, o.Y0));
+
+        public SheetBox Union(SheetBox o) => new SheetBox(Math.Min(X0, o.X0), Math.Min(Y0, o.Y0), Math.Max(X1, o.X1), Math.Max(Y1, o.Y1));
+
         public override string ToString() => $"x {X0:0.#}…{X1:0.#}, y {Y0:0.#}…{Y1:0.#}";
     }
 
@@ -40,6 +46,8 @@ namespace RASv2.BlockMirrorRotation.Logic
         // где надпись была бы, если отразить её вместе с чертежом, как картинку (сейчас, оси листа); null — не известно
         public SheetBox? Expected;
         public bool Movable;
+        // ряд марок вплотную («5; 6») — двигается целиком; null — одна
+        public string Group;
         // куда можно двигать: по ширине, по высоте листа (отметка на разрезе — только по ширине: высота — её значение)
         public bool AllowX = true, AllowY = true;
     }
@@ -100,20 +108,37 @@ namespace RASv2.BlockMirrorRotation.Logic
             return Math.Abs(nowX - wasX) < same && Math.Abs(nowY - wasY) < same;
         }
 
+        /// <summary>Надпись и её ряд (марки вплотную, один Group) — двигаются вместе.</summary>
+        public static List<LayoutItem> Members(LayoutItem item, IList<LayoutItem> items) =>
+            item.Group == null ? new List<LayoutItem> { item } : items.Where(i => ReferenceEquals(i, item) || i.Group == item.Group).ToList();
+
         /// <summary>
-        /// Наименьший сдвиг подвижной надписи (по x или по y, не больше limit мм), после которого она ни с чем не налезает
-        /// сильнее, чем до отражения; нет такого — null. Пробуются сдвиги ровно до края каждой помехи с запасом clear.
+        /// Наименьший сдвиг подвижной надписи вместе с её рядом (по x или по y, не больше limit мм), после которого она ни с чем
+        /// не налезает сильнее, чем до отражения; нет такого — null. Пробуются сдвиги ровно до края каждой помехи с запасом
+        /// clear. С соседом, с которым налезали и до отражения (стояли вплотную), налезание не должно вырасти (27.11.2026,
+        /// лист 14: марка «5;» ряда «5; 6» отодвигалась от марки разреза прямо на «6»).
         /// </summary>
         public static (double dx, double dy)? Escape(LayoutItem moving, IList<LayoutItem> others, double limit, double clear = 1, double gap = 0.2)
         {
-            bool Free(SheetBox box) => others.All(o =>
-                ReferenceEquals(o, moving) || !box.Overlaps(o.Now, gap) ||
-                moving.Before.HasValue && o.Before.HasValue && moving.Before.Value.Overlaps(o.Before.Value, gap));
-            var box0 = moving.Now;
+            var members = Members(moving, others);
+            bool Mine(LayoutItem o) => members.Any(m => ReferenceEquals(m, o));
+            var box0 = members.Select(m => m.Now).Aggregate((a, b) => a.Union(b));
+            bool Free(double dx, double dy) => others.All(o =>
+            {
+                if (Mine(o)) return true;
+                foreach (var m in members)
+                {
+                    var box = m.Now.Shift(dx, dy);
+                    if (!box.Overlaps(o.Now, gap)) continue;
+                    if (!(m.Before.HasValue && o.Before.HasValue && m.Before.Value.Overlaps(o.Before.Value, gap))) return false;
+                    if (box.Overlap(o.Now) > m.Now.Overlap(o.Now) + 0.01) return false;
+                }
+                return true;
+            });
             var candidates = new List<(double dx, double dy)>();
             foreach (var o in others)
             {
-                if (ReferenceEquals(o, moving) || !box0.Overlaps(o.Now, gap)) continue;
+                if (Mine(o) || !box0.Overlaps(o.Now, gap)) continue;
                 candidates.Add((o.Now.X1 + clear - box0.X0, 0));
                 candidates.Add((o.Now.X0 - clear - box0.X1, 0));
                 candidates.Add((0, o.Now.Y1 + clear - box0.Y0));
@@ -126,7 +151,7 @@ namespace RASv2.BlockMirrorRotation.Logic
                 var shifted = box0.Shift(c.dx, c.dy);
                 foreach (var o in others)
                 {
-                    if (ReferenceEquals(o, moving) || !shifted.Overlaps(o.Now, gap)) continue;
+                    if (Mine(o) || !shifted.Overlaps(o.Now, gap)) continue;
                     if (c.dx > 0) extra.Add((o.Now.X1 + clear - box0.X0, 0));
                     if (c.dx < 0) extra.Add((o.Now.X0 - clear - box0.X1, 0));
                     if (c.dy > 0) extra.Add((0, o.Now.Y1 + clear - box0.Y0));
@@ -135,7 +160,8 @@ namespace RASv2.BlockMirrorRotation.Logic
             }
             return candidates.Concat(extra)
                 .Where(c => (moving.AllowX || c.dx == 0) && (moving.AllowY || c.dy == 0))
-                .Where(c => Math.Abs(c.dx) + Math.Abs(c.dy) <= limit && Free(box0.Shift(c.dx, c.dy)))
+                .Where(c => (members.All(m => m.AllowX) || c.dx == 0) && (members.All(m => m.AllowY) || c.dy == 0))
+                .Where(c => Math.Abs(c.dx) + Math.Abs(c.dy) <= limit && Free(c.dx, c.dy))
                 .OrderBy(c => Math.Abs(c.dx) + Math.Abs(c.dy))
                 .Select(c => ((double, double)?)c)
                 .FirstOrDefault();

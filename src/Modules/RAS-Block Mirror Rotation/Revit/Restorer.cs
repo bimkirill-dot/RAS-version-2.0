@@ -922,6 +922,9 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// горизонтальные марки на одной высоте листа (до 0,5 мм), соседние головы — до 8 мм листа. Отражается середина ряда, а
         /// марки в ряду — с прежними сдвигами по листу от неё: порядок и промежутки как на листе. Одиночные — просто отражённые.
         /// </summary>
+        // ряды марок вплотную (TagHeads) — для проверки листа: ряд двигается целиком
+        private readonly Dictionary<ElementId, string> _rowOf = new Dictionary<ElementId, string>();
+
         private Dictionary<ElementId, XYZ> TagHeads(View view, ViewState state)
         {
             var result = new Dictionary<ElementId, XYZ>();
@@ -953,6 +956,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     }
                 } while (grown);
                 if (row.Count < 2) continue;
+                foreach (var t in row) _rowOf[t.Id] = "ряд " + RevitCompat.Value(first.Id);
                 var center = new XYZ(row.Average(t => t.Head.X), row.Average(t => t.Head.Y), row.Average(t => t.Head.Z));
                 var c2 = Map(center);
                 foreach (var t in row)
@@ -2850,7 +2854,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                             if (tst != null && (tst.Text != null || tst.Box != null))
                                 before = TagBox(tst.Head, tst.Text, tst.HasLeader ? null : tst.Box, state.Right, state.Up, mm);
                             var key = "м" + RevitCompat.Value(tag.Id);
-                            items.Add(new LayoutItem { Key = key, What = "марка «" + Safe2(() => tag.TagText) + "»", Now = now, Before = before, Movable = true });
+                            _rowOf.TryGetValue(tag.Id, out var row);
+                            items.Add(new LayoutItem { Key = key, What = "марка «" + Safe2(() => tag.TagText) + "»", Now = now, Before = before, Movable = true,
+                                                       Group = row });
                             elements[key] = tag;
                             break;
                         }
@@ -2958,10 +2964,16 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var v = r * (move.Value.dx / mm) + u * (move.Value.dy / mm);
                 try
                 {
-                    if (el is IndependentTag tg)
+                    if (el is IndependentTag)
                     {
-                        if (tg.Pinned) tg.Pinned = false;
-                        tg.TagHeadPosition = tg.TagHeadPosition + v;
+                        // ряд марок вплотную — целиком (лист 14: «5;» уезжала на «6»)
+                        foreach (var m in SheetLayout.Members(moving, items))
+                        {
+                            if (!(elements.TryGetValue(m.Key, out var me) && me is IndependentTag tg)) continue;
+                            if (tg.Pinned) tg.Pinned = false;
+                            tg.TagHeadPosition = tg.TagHeadPosition + v;
+                            if (!ReferenceEquals(m, moving)) m.Now = m.Now.Shift(move.Value.dx, move.Value.dy);
+                        }
                     }
                     else if (el is SpotDimension sp)
                     {

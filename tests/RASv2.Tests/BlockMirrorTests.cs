@@ -175,6 +175,23 @@ namespace RASv2.Tests
                 Check(Math.Abs(move.Value.dx + 8) < 1e-9 && move.Value.dy == 0, "сдвиг не наименьший: " + move);
                 Check(SheetLayout.Escape(tag, new[] { dim, right, tag }, 0.5) == null, "сдвиг больше предела");
             });
+            yield return Case("лист: марка ряда не уходит на соседа по ряду, ряд двигается целиком", () =>
+            {
+                // лист 14: ряд «5; 6» вплотную (и до отражения), марка разреза справа налезает на «5;» — раньше «5;» уходила на «6»
+                var five = new LayoutItem { Key = "5;", Now = new SheetBox(0, 0, 4, 3), Before = new SheetBox(10, 0, 14, 3), Movable = true };
+                var six = new LayoutItem { Key = "6", Now = new SheetBox(3.8, 0, 7, 3), Before = new SheetBox(13.8, 0, 17, 3), Movable = true };
+                var mark = new LayoutItem { Key = "марка разреза", Now = new SheetBox(-3, 1, 1, 6), Before = new SheetBox(-20, 1, -16, 6) };
+                var all = new[] { five, six, mark };
+                var alone = SheetLayout.Escape(five, all, 10);
+                Check(alone == null || five.Now.Shift(alone.Value.dx, alone.Value.dy).Overlap(six.Now) <= five.Now.Overlap(six.Now) + 0.01,
+                      "одиночная «5;» налезла на «6» сильнее: " + alone);
+                five.Group = six.Group = "ряд";
+                var row = SheetLayout.Escape(five, all, 10);
+                Check(row.HasValue, "ряду сдвига нет");
+                Check(SheetLayout.Members(five, all).Count == 2, "в ряду не две марки");
+                Check(!five.Now.Shift(row.Value.dx, row.Value.dy).Overlaps(mark.Now) && !six.Now.Shift(row.Value.dx, row.Value.dy).Overlaps(mark.Now),
+                      "ряд после сдвига налезает на марку разреза: " + row);
+            });
             yield return Case("размер: границы сегментов к нужным — совпавшие, сдвинутые на диаметр, пары по месту", () =>
             {
                 // нужные: ось 0, грани 200 и 290 (сегменты 200 / 90 / 110 / 110 / 90); после отражения грани стержней — на 22 дальше
