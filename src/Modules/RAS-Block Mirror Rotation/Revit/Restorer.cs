@@ -2267,13 +2267,13 @@ namespace RASv2.BlockMirrorRotation.Revit
         }
 
         /// <summary>
-        /// Надписи сегментов построенного заново размера — по оригиналу: середина сегмента + отражённый сдвиг надписи от
-        /// середины сегмента до отражения (пары сегментов — по отражённой середине, каждый прежний один раз: порядок сегментов
-        /// у нового размера Revit выбирает сам — лист 14, «лесенка»). Записываются для сверки в конце вида. −1 — не запомнено.
-        /// Отражается надпись целиком, а не её точка: точка надписи Revit — на линии, текст — с отступом в сторону своего «верха», текст отражением не переворачивается;
-        /// где «верх» текста после отражения смотрит в другую сторону (вертикальные размеры при отражении по ширине), точка
-        /// сдвигается на высоту текста и два отступа (26.11.2026, лист 17: «100x13=1300» легла на линию размера; прогон 14:10 — без
-        /// отступа поперёк линии).
+        /// Надписи сегментов построенного заново размера — по оригиналу: середина сегмента + сдвиг надписи от середины сегмента
+        /// до отражения (пары сегментов — по отражённой середине, каждый прежний один раз: порядок сегментов у нового размера
+        /// Revit выбирает сам — лист 14, «лесенка»). Записываются для сверки в конце вида. −1 — не запомнено.
+        /// Сдвиг — в осях своего текста, как у размеров, отражённых Revit: вдоль линии — отражённый, поперёк — тот же относительно
+        /// «верха» текста (текст отражением не переворачивается — у вертикального размера надпись остаётся слева от линии,
+        /// вынесенные «50» — по-прежнему с другой стороны от неё; 27.11.2026, лист 17: «50» смотрели не в ту сторону).
+        /// Надпись, которую не двигали, — как поставил Revit.
         /// </summary>
         private int SnapshotTexts(View view, ViewState state, Dimension created, DimensionState s)
         {
@@ -2281,27 +2281,12 @@ namespace RASv2.BlockMirrorRotation.Revit
             foreach (DimensionSegment seg in created.Segments) segs.Add(seg);
             if (segs.Count == 0 || segs.Count != s.Texts.Count || s.Texts.Any(t => t.Origin == null || t.Text == null)) return -1;
             var pairs = Pairs(segs.Select(g => g.Origin).ToList(), s.Texts.Select(t => Map(t.Origin)).ToList());
-            var flip = XYZ.Zero;
+            XYZ d = null, upNow = null, upWas = null;
             if (created.Curve is Line line && state.Right != null && state.Up != null)
             {
-                var upNow = TextUp(line.Direction, view.RightDirection, view.UpDirection);
-                var d0 = MapVector(line.Direction);
-                var upWas = MapVector(TextUp(d0, state.Right, state.Up));
-                // от точки надписи до середины текста: отступ текста от линии (тип размера, «Смещение текста») + половина высоты,
-                // в футах модели на виде (прогон 14:10: без отступа надпись легла поперёк линии)
-                var type = _doc.GetElement(created.GetTypeId());
-                var gap = 1.0;
-                try
-                {
-                    var p = type?.get_Parameter(BuiltInParameter.TEXT_DIST_TO_LINE);
-                    if (p != null && p.HasValue) gap = p.AsDouble() * 304.8;
-                }
-                catch (Autodesk.Revit.Exceptions.ApplicationException)
-                {
-                    // нет параметра — 1 мм
-                }
-                var half = (gap + Snapshot.TextSizeOf(type) / 2) / 304.8 * Math.Max(1, view.Scale);
-                flip = (upWas - upNow) * half;
+                d = line.Direction.Normalize();
+                upNow = TextUp(d, view.RightDirection, view.UpDirection);
+                upWas = MapVector(TextUp(MapVector(d), state.Right, state.Up));
             }
             var moved = 0;
             // допуск «надпись на своём обычном месте» — 0,5 мм листа
@@ -2310,13 +2295,13 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 if (pairs[i] < 0) continue;
                 var was = s.Texts[pairs[i]];
+                var off = Map(was.Text) - Map(was.Origin);
                 // надпись до отражения стояла там, где её ставит Revit (её не двигали), — у нового размера тоже оставить
                 // как поставил Revit: сдвинутую Revit рисует с выноской (27.11.2026, лист 17: «100x13=1300» с выноской
                 // поперёк текста); так же Revit оставляет надписи размеров, отражённых вместе с моделью
-                if (created.Curve is Line l && state.Right != null && state.Up != null && AtDefault(view, state, l.Direction, segs[i],
-                        Map(was.Text) - Map(was.Origin), tol))
-                    continue;
-                var target = segs[i].Origin + (Map(was.Text) - Map(was.Origin)) + flip;
+                if (d != null && AtDefault(view, state, d, segs[i], off, tol)) continue;
+                var target = d == null ? segs[i].Origin + off
+                    : segs[i].Origin + d * off.DotProduct(d) + upNow * off.DotProduct(upWas);
                 try
                 {
                     segs[i].TextPosition = target;
