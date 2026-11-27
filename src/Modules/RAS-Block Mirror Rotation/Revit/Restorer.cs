@@ -2304,10 +2304,18 @@ namespace RASv2.BlockMirrorRotation.Revit
                 flip = (upWas - upNow) * half;
             }
             var moved = 0;
+            // допуск «надпись на своём обычном месте» — 0,5 мм листа
+            var tol = 0.5 / 304.8 * Math.Max(1, view.Scale);
             for (var i = 0; i < segs.Count; i++)
             {
                 if (pairs[i] < 0) continue;
                 var was = s.Texts[pairs[i]];
+                // надпись до отражения стояла там, где её ставит Revit (её не двигали), — у нового размера тоже оставить
+                // как поставил Revit: сдвинутую Revit рисует с выноской (27.11.2026, лист 17: «100x13=1300» с выноской
+                // поперёк текста); так же Revit оставляет надписи размеров, отражённых вместе с моделью
+                if (created.Curve is Line l && state.Right != null && state.Up != null && AtDefault(view, state, l.Direction, segs[i],
+                        Map(was.Text) - Map(was.Origin), tol))
+                    continue;
                 var target = segs[i].Origin + (Map(was.Text) - Map(was.Origin)) + flip;
                 try
                 {
@@ -2321,6 +2329,23 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
             return moved;
+        }
+
+        /// <summary>
+        /// Надпись сегмента до отражения стояла на обычном месте Revit: её сдвиг от середины сегмента (wasOff, уже отражённый) —
+        /// такой же, как у нового сегмента, который Revit только что поставил сам (вдоль линии — ноль, поперёк — то же расстояние
+        /// в сторону своего «верха»), до tol.
+        /// </summary>
+        private bool AtDefault(View view, ViewState state, XYZ dir, DimensionSegment seg, XYZ wasOff, double tol)
+        {
+            XYZ now;
+            try { now = seg.TextPosition - seg.Origin; }
+            catch (Autodesk.Revit.Exceptions.ApplicationException) { return false; }
+            var d = dir.Normalize();
+            var upNow = TextUp(d, view.RightDirection, view.UpDirection);
+            var upWas = MapVector(TextUp(MapVector(d), state.Right, state.Up));
+            return Math.Abs(now.DotProduct(d)) < tol && Math.Abs(wasOff.DotProduct(d)) < tol &&
+                   Math.Abs(wasOff.DotProduct(upWas) - now.DotProduct(upNow)) < tol;
         }
 
         /// <summary>
@@ -2682,8 +2707,10 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (mirroredAnnotation)
                 {
                     _report.AnnotationFamilies++;
-                    _report.Add(view, fi.Id, $"{fi.Category?.Name} «{fi.Symbol?.FamilyName}»",
-                        "семейство отражено Revit — выноска внутри него может быть косой, текст перевёрнутым; плагин такие не правит — проверьте");
+                    var back = UnmirrorAnnotation(view, state, fi, s);
+                    _report.Add(view, fi.Id, $"{fi.Category?.Name} «{fi.Symbol?.FamilyName}»", back
+                        ? "семейство было отражено Revit (текст вверх ногами) — отражено обратно на своём месте; проверьте выноску"
+                        : "семейство отражено Revit — текст может быть перевёрнут, выноска косой; вернуть не вышло — проверьте");
                 }
                 else if (before >= 0 && after >= 0 && before != after)
                     _report.Add(view, fi.Id, $"{fi.Category?.Name} «{fi.Symbol?.FamilyName}»",
@@ -2706,6 +2733,62 @@ namespace RASv2.BlockMirrorRotation.Revit
             else _report.Others++;
         }
 
+
+        /// <summary>
+        /// Типовая аннотация, отражённая Revit вместе с моделью, — отразить ещё раз плоскостью через её отражённое прежнее место
+        /// (середину) поперёк той оси вида, по которой отражена картинка: стоит там же, текст читается, как до отражения
+        /// (27.11.2026, лист 17: «шаг хомутов» вверх ногами; разработчик: «перевёрнутый»). Revit не даёт или картинка не
+        /// отражена по одной оси — false.
+        /// </summary>
+        private bool UnmirrorAnnotation(View view, ViewState state, FamilyInstance fi, OtherState s)
+        {
+            var head = $"аннотация | {view.Name} | {RevitCompat.Value(fi.Id)} | ";
+            try
+            {
+                if (s.Center == null || state.Right == null || state.Up == null) return false;
+                var r = view.RightDirection;
+                var u = view.UpDirection;
+                var flipX = MapVector(state.Right).DotProduct(r) < 0;
+                var flipY = MapVector(state.Up).DotProduct(u) < 0;
+                if (flipX == flipY)
+                {
+                    _report.Debug.Add(head + "картинка вида не отражена по одной оси — не трогаю");
+                    return false;
+                }
+                var ids = new List<ElementId> { fi.Id };
+                if (!ElementTransformUtils.CanMirrorElements(_doc, ids))
+                {
+                    _report.Debug.Add(head + "Revit не даёт отразить");
+                    return false;
+                }
+                var pinned = fi.Pinned;
+                using (var st = new SubTransaction(_doc))
+                {
+                    st.Start();
+                    try
+                    {
+                        if (pinned) fi.Pinned = false;
+                        ElementTransformUtils.MirrorElements(_doc, ids, Plane.CreateByNormalAndOrigin(flipX ? r : u, Map(s.Center)), false);
+                        if (pinned && _doc.GetElement(fi.Id) is Element again) again.Pinned = true;
+                        st.Commit();
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                    {
+                        st.RollBack();
+                        _report.Debug.Add(head + "отразить обратно не вышло — " + ex.Message.Split('\n')[0]);
+                        return false;
+                    }
+                }
+                _report.Debug.Add(head + "отражена обратно " + (flipX ? "поперёк ширины" : "поперёк высоты") + " вида" +
+                                  (pinned ? " (была закреплена — закреплена снова)" : ""));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _report.Debug.Add(head + "не вышло — " + ex.Message.Split('\n')[0]);
+                return false;
+            }
+        }
 
         private static bool Safe(Func<bool> get)
         {
