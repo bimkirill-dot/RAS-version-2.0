@@ -145,9 +145,27 @@ namespace RASv2.BlockMirrorRotation.Revit
         // откатить весь вид («Один или несколько опорных элементов размеров сейчас некорректны», прогон 25.11 17:34, лист 19)
         private bool _safe;
 
-        // надписи перестроенных размеров вида — как поставлены (размер, сегмент, место надписи, конец выноски): в конце вида
-        // сверить ещё раз (прогоны 25.11 15:20, 16:40, 17:34, лист 14: расставленные верно, к концу вида надписи уходили «лесенкой»)
-        private readonly List<Tuple<ElementId, int, XYZ, XYZ>> _placed = new List<Tuple<ElementId, int, XYZ, XYZ>>();
+        // надписи размеров вида, которые плагин ставит или держит (перестроенные и отражённые Revit): в конце вида и после
+        // сохранения вида сверить ещё раз — Revit при сохранении уводит надписи «лесенкой» (25.11.2026, лист 14; 27.11.2026, лист
+        // 14, прогоны 15:58 и 16:09: «100x6», «100x8», «200x3», «100x10» на длинных выносках)
+        private sealed class PlacedText
+        {
+            public ElementId Dim;
+            public int Index;
+            // место надписи; у не сдвинутой человеком — где её поставил Revit (запомнено при расстановке)
+            public XYZ Target;
+            // середина сегмента — по ней сегмент ищется в конце вида (не по номеру)
+            public XYZ Origin;
+            // не сдвинутая человеком: ушла — на обычное место (ResetTextPosition)
+            public bool Default;
+            // только что сброшена на обычное место — запомнить, куда её поставил Revit
+            public bool JustReset;
+        }
+
+        private readonly List<PlacedText> _placed = new List<PlacedText>();
+
+        // куда плагин поставил голову марки (TagHeads / отражённое место) — для проверки листа: марка на этом месте не двигается
+        private readonly Dictionary<ElementId, XYZ> _tagHead = new Dictionary<ElementId, XYZ>();
 
         // новые отметки и размеры взамен прежних — чьё у них «до отражения» (проверка листа)
         private readonly Dictionary<ElementId, SpotState> _newSpots = new Dictionary<ElementId, SpotState>();
@@ -175,6 +193,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // закреплённое — открепить на время и закрепить снова (24.11.2026, лист 13 Фм-1: закреплённые «Фрагмент …»
                     // не двигались, и Revit откатил весь вид — оси тоже остались как после отражения)
                     _placed.Clear();
+                    _tagHead.Clear();
                     var pinned = Unpin(state);
                     foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, state, d));
                     var heads = TagHeads(view, state);
@@ -189,7 +208,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // вид на листе — последним: кружки и размеры меняют габариты вида, и Revit сдвигает видовой экран
                     // (13.11.2026: план Фм-1 на листе 5 ушёл за рамку — вид ставился первым, потом оси и размеры)
                     _doc.Regenerate();
-                    HoldPlaced(view);
+                    HoldPlaced(view, "в конце вида");
                     try { Layout(view, state); }
                     catch (Exception ex) { _report.Debug.Add($"проверка листа | {view.Name} | не выполнена — {ex.Message.Split('\n')[0]}"); }
                     One(view, state.ViewportId, "видовой экран", () => Viewport(view, state));
@@ -235,8 +254,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                     t2.Start();
                     try
                     {
-                        HoldPlaced(view);
-                        t2.Commit();
+                        HoldPlaced(view, "после сохранения вида");
+                        if (t2.Commit() == TransactionStatus.Committed) CheckPlaced(view);
                     }
                     catch (Exception ex)
                     {
@@ -916,15 +935,15 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         // ── марки ──
 
+        // ряды марок вплотную (TagHeads) — для проверки листа: ряд двигается целиком
+        private readonly Dictionary<ElementId, string> _rowOf = new Dictionary<ElementId, string>();
+
         /// <summary>
         /// Головы марок, стоявших до отражения в ряд вплотную, — фразой «X1; Ш1», «1; 2» (25.11.2026, лист 15 Фм-1: отражённые
         /// по одной, марки менялись местами — «Ш1 X1», «2 1;», а две «X1», стоявшие одна на другой, расходились — «XX11»). Ряд —
         /// горизонтальные марки на одной высоте листа (до 0,5 мм), соседние головы — до 8 мм листа. Отражается середина ряда, а
         /// марки в ряду — с прежними сдвигами по листу от неё: порядок и промежутки как на листе. Одиночные — просто отражённые.
         /// </summary>
-        // ряды марок вплотную (TagHeads) — для проверки листа: ряд двигается целиком
-        private readonly Dictionary<ElementId, string> _rowOf = new Dictionary<ElementId, string>();
-
         private Dictionary<ElementId, XYZ> TagHeads(View view, ViewState state)
         {
             var result = new Dictionary<ElementId, XYZ>();
@@ -979,6 +998,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (tag.TagOrientation != s.Orientation) tag.TagOrientation = s.Orientation;
             if (s.HasAngle && Math.Abs(tag.RotationAngle - s.Angle) > Eps) tag.RotationAngle = s.Angle;
             tag.TagHeadPosition = heads.TryGetValue(s.Id, out var head) ? head : Map(s.Head);
+            _tagHead[s.Id] = tag.TagHeadPosition;
             if (s.HasLeader && tag.HasLeader)
             {
                 var refs = tag.GetTaggedReferences();
@@ -1507,6 +1527,26 @@ namespace RASv2.BlockMirrorRotation.Revit
             return both || closer;
         }
 
+        /// <summary>
+        /// Надписи размера, который отразил Revit (не перестроен), — по общему правилу SnapshotTexts (27.11.2026: вынесенные числа
+        /// вертикальных размеров уходили на другую сторону линии — на стержни, линии модели и обрыва). Перестроенный размер (его
+        /// надписи уже записаны) — не трогать.
+        /// </summary>
+        private string RevitTexts(View view, ViewState state, Dimension dim, DimensionState s)
+        {
+            if (_placed.Any(p => p.Dim.Equals(dim.Id))) return "";
+            try
+            {
+                var n = SnapshotTexts(view, state, dim, s, true);
+                return n > 0 ? $"; надписей по оригиналу {n}" : "";
+            }
+            catch (Exception ex)
+            {
+                // разбор и надписи никогда не роняют вид (25.11.2026)
+                return "; надписи не разобраны — " + ex.Message.Split('\n')[0];
+            }
+        }
+
         private void Place(View view, ViewState state, Dimension dim, DimensionState s)
         {
             var head = $"размер | {view.Name} | {RevitCompat.Value(dim.Id)} | {Mm(s.Values)} | ";
@@ -1533,7 +1573,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             // меньше 0,2 мм на листе — на месте
             if (shift.GetLength() * mm < 0.2)
             {
-                _report.Debug.Add(head + "на месте");
+                _report.Debug.Add(head + "на месте" + RevitTexts(view, state, dim, s));
                 return;
             }
             // как на листе — только цепочки по осям (больше половины ссылок — оси и уровни): «оси снизу, размеры по осям снизу —
@@ -1580,6 +1620,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (!own)
             {
                 _report.DimensionsMirrored++;
+                // надписи — по общему правилу, до сдвига линии (сдвиг перенесёт и их, записи догонит Match)
+                info += RevitTexts(view, state, dim, s);
                 // линия — в отражённое место прежней линии: Revit ставил её не туда (лист 21, СЖм-8: цепочки «1460 / 1120 / 1400»,
                 // «1330 / 1020 / 1400», «1200 / 960 / 1400» сбились у края чертежа, «940 / 860 / 1400» ушла в чертёж)
                 if (s.LinePoint != null)
@@ -1663,6 +1705,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             var head = $"число | {view.Name} | {RevitCompat.Value(dim.Id)} | ";
             var moved = 0;
             var used = new HashSet<int>();
+            // записи этого размера дальше ведёт KeepTexts (перестроенный «как на листе» записан и SnapshotTexts)
+            _placed.RemoveAll(p => p.Dim.Equals(dim.Id));
             for (var k = 0; k < s.Texts.Count; k++)
             {
                 var t = s.Texts[k];
@@ -1701,6 +1745,12 @@ namespace RASv2.BlockMirrorRotation.Revit
                     var want = n.Origin + offset;
                     want = want + view.ViewDirection * (current - want).DotProduct(view.ViewDirection);
                     line += $", надо {Rel(want - n.Origin)}";
+                    // для сверки в конце вида и после сохранения (проверка 27.11.2026: надписи размеров «как на листе» никто не держал);
+                    // не двигавшаяся человеком до отражения (точка у линии, до 0,6 мм листа) — на обычное место, если уйдёт
+                    var record = dim.NumberOfSegments > 0
+                        ? new PlacedText { Dim = dim.Id, Index = best, Target = current, Origin = n.Origin, Default = d.GetLength() * mm < 0.6 }
+                        : null;
+                    if (record != null) _placed.Add(record);
                     if ((want - current).GetLength() * mm < 0.5)
                     {
                         _report.Debug.Add(line + " — на месте");
@@ -1716,6 +1766,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                     var after = n.Get();
                     var miss = (want - after).GetLength() * mm;
                     line += $", стало {Rel(after - n.Origin)}" + (miss > 0.5 ? $" — НЕ ВСТАЛО ({miss:0.#} мм)" : " — переставлено");
+                    if (record != null)
+                    {
+                        record.Target = want;
+                        record.Default = false;
+                    }
                     _report.Debug.Add(line);
                     if (miss <= 0.5) moved++;
                 }
@@ -2203,6 +2258,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                     if (deleted != null)
                     {
                         st.RollBack();
+                        // откат убрал и новый размер — его надписи не держать (номер Revit может отдать другому)
+                        _placed.RemoveAll(p => _doc.GetElement(p.Dim) == null);
                         _report.Debug.Add(head + $"прежний не удалить ({deleted}) — оставлен");
                         return dim;
                     }
@@ -2216,6 +2273,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 catch (Autodesk.Revit.Exceptions.ApplicationException ex)
                 {
                     if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                    _placed.RemoveAll(p => _doc.GetElement(p.Dim) == null);
                     _report.Debug.Add(head + "не перестроен — " + ex.Message.Split('\n')[0]);
                     return _doc.GetElement(dim.Id) as Dimension ?? dim;
                 }
@@ -2271,51 +2329,70 @@ namespace RASv2.BlockMirrorRotation.Revit
         }
 
         /// <summary>
-        /// Надписи сегментов построенного заново размера — по оригиналу: середина сегмента + сдвиг надписи от середины сегмента
-        /// до отражения (пары сегментов — по отражённой середине, каждый прежний один раз: порядок сегментов у нового размера
-        /// Revit выбирает сам — лист 14, «лесенка»). Записываются для сверки в конце вида. −1 — не запомнено.
-        /// Сдвиг — отражённый, но поперёк линии — как у размеров, отражённых Revit: тот же относительно
-        /// «верха» текста (текст отражением не переворачивается — у вертикального размера надпись остаётся слева от линии,
-        /// вынесенные «50» — по-прежнему с другой стороны от неё; 27.11.2026, лист 17: «50» смотрели не в ту сторону).
-        /// Надпись, которую не двигали, — как поставил Revit.
+        /// Надписи сегментов размера — по оригиналу (одно правило для всех размеров: перестроенных и отражённых Revit, 27.11.2026):
+        /// середина сегмента + сдвиг надписи от середины сегмента до отражения, вдоль линии — отражённый, поперёк линии — тот же
+        /// относительно «верха» текста (текст отражением не переворачивается: вынесенные «50» листа 17 — по-прежнему с другой
+        /// стороны линии от «1300»; у вертикальных размеров, отражённых Revit, вынесенные числа «2080», «1020», «1120» листа 14 и
+        /// «1070», «910», «1400» листа 17 уходили на стержни и линии). Надпись, которую человек не двигал, — где её ставит Revit.
+        /// Пары сегментов — по отражённой середине (порядок сегментов Revit выбирает сам — лист 14, «лесенка»), дальше 1 мм листа
+        /// вдоль линии — не пара. Всё записывается для сверки в конце вида и после сохранения. −1 — не запомнено.
+        /// revit — размер отражён Revit (не перестроен): надпись двигается, только если она не там (больше 0,3 мм листа).
         /// </summary>
-        private int SnapshotTexts(View view, ViewState state, Dimension created, DimensionState s)
+        private int SnapshotTexts(View view, ViewState state, Dimension created, DimensionState s, bool revit = false)
         {
             var segs = new List<DimensionSegment>();
             foreach (DimensionSegment seg in created.Segments) segs.Add(seg);
             if (segs.Count == 0 || segs.Count != s.Texts.Count || s.Texts.Any(t => t.Origin == null || t.Text == null)) return -1;
+            if (!(created.Curve is Line line)) return -1;
             var pairs = Pairs(segs.Select(g => g.Origin).ToList(), s.Texts.Select(t => Map(t.Origin)).ToList());
-            XYZ d = null, upNow = null, upWas = null;
-            if (created.Curve is Line line && state.Right != null && state.Up != null)
-            {
-                d = line.Direction.Normalize();
-                upNow = TextUp(d, view.RightDirection, view.UpDirection);
-                upWas = MapVector(TextUp(MapVector(d), state.Right, state.Up));
-                _report.Debug.Add($"надписи размера | {view.Name} | {RevitCompat.Value(created.Id)} | верх текста до·после {upWas.DotProduct(upNow):0.##}, " +
-                                  $"вглубь {upWas.DotProduct(view.ViewDirection):0.##}");
-            }
+            var d = line.Direction.Normalize();
+            var upNow = TextUp(d, view.RightDirection, view.UpDirection);
+            // осей вида до отражения нет (файл прежней сборки) — «верх» не сравнить: по отражённому сдвигу, как до 27.11
+            var axes = state.Right != null && state.Up != null;
+            var upWas = axes ? MapVector(TextUp(MapVector(d), state.Right, state.Up)) : upNow;
+            var turned = upWas.DotProduct(upNow) < 0;
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var vd = view.ViewDirection;
+            XYZ Flat(XYZ v) => v - vd * v.DotProduct(vd);
             var moved = 0;
+            var kept = 0;
+            var defaults = 0;
+            var unpaired = 0;
             // допуск «надпись на своём обычном месте» — 0,5 мм листа
-            var tol = 0.5 / 304.8 * Math.Max(1, view.Scale);
+            var tol = 0.5 / mm;
             for (var i = 0; i < segs.Count; i++)
             {
-                if (pairs[i] < 0) continue;
+                if (pairs[i] < 0) { unpaired++; continue; }
                 var was = s.Texts[pairs[i]];
+                if (Math.Abs((segs[i].Origin - Map(was.Origin)).DotProduct(d)) * mm > 1) { unpaired++; continue; }
                 var off = Map(was.Text) - Map(was.Origin);
-                // надпись до отражения стояла там, где её ставит Revit (её не двигали), — у нового размера тоже оставить
-                // как поставил Revit: сдвинутую Revit рисует с выноской (27.11.2026, лист 17: «100x13=1300» с выноской
-                // поперёк текста); так же Revit оставляет надписи размеров, отражённых вместе с моделью
-                if (d != null && AtDefault(view, state, d, segs[i], off, tol)) continue;
-                // «верх» текста после отражения развернулся (вертикальные при отражении по ширине) — часть сдвига поперёк линии
-                // (в плоскости вида) на другую сторону; иначе — весь отражённый сдвиг как есть. Только знак: поправка по
-                // «верху до отражения» тянула глубину вида — надписи длинных цепочек уезжали на выносках вниз (27.11.2026,
-                // лист 14, прогоны 15:58 и 16:09)
-                var turned = d != null && upWas.DotProduct(upNow) < 0;
+                var now = Try(() => segs[i].TextPosition);
+                if (now == null) continue;
+                // надпись до отражения стояла там, где её ставит Revit (её не двигали), — оставить, где поставил Revit: сдвинутую
+                // Revit рисует с выноской (27.11.2026, лист 17: «100x13=1300» с выноской поперёк текста). У перестроенного — как у
+                // нового сегмента, у отражённого Revit — точка надписи у линии (до 0,6 мм листа), вдоль — у середины
+                var atDefault = revit
+                    ? Math.Abs(off.DotProduct(d)) < tol && Math.Abs(off.DotProduct(upWas)) * mm < 0.6
+                    : axes && AtDefault(view, state, d, segs[i], off, tol);
+                if (atDefault)
+                {
+                    _placed.Add(new PlacedText { Dim = created.Id, Index = i, Target = now, Origin = segs[i].Origin, Default = true });
+                    defaults++;
+                    continue;
+                }
+                // «верх» текста после отражения развернулся (вертикальные при отражении по ширине, горизонтальные — по высоте) —
+                // часть сдвига поперёк линии (в плоскости вида) на другую сторону; иначе — весь отражённый сдвиг как есть
                 var target = turned ? segs[i].Origin + off - upNow * (2 * off.DotProduct(upNow)) : segs[i].Origin + off;
+                if (revit && Flat(now - target).GetLength() * mm <= 0.3)
+                {
+                    _placed.Add(new PlacedText { Dim = created.Id, Index = i, Target = now, Origin = segs[i].Origin });
+                    kept++;
+                    continue;
+                }
                 try
                 {
                     segs[i].TextPosition = target;
-                    _placed.Add(Tuple.Create(created.Id, i, target, (XYZ)null));
+                    _placed.Add(new PlacedText { Dim = created.Id, Index = i, Target = target, Origin = segs[i].Origin });
                     moved++;
                 }
                 catch (Autodesk.Revit.Exceptions.ApplicationException)
@@ -2323,6 +2400,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // надпись не двигается — как поставил Revit
                 }
             }
+            _report.Debug.Add($"надписи размера | {view.Name} | {RevitCompat.Value(created.Id)} | {(revit ? "отражён Revit" : "перестроен")}; " +
+                              $"верх текста {(turned ? "развернулся" : "тот же")}; по оригиналу {moved}, уже на месте {kept}, " +
+                              $"не двигались человеком {defaults}" + (unpaired > 0 ? $", без пары {unpaired}" : ""));
             return moved;
         }
 
@@ -2475,22 +2555,95 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
         }
 
-        /// <summary>В конце вида: надписи перестроенных размеров не там, где поставлены (больше 0,3 мм листа), — вернуть, до двух раз.</summary>
-        private void HoldPlaced(View view)
+        /// <summary>
+        /// Записи надписей размера — к его сегментам: по месту вдоль линии (до 0,5 мм листа), не по номеру, каждый сегмент — одной
+        /// записи. Размер мог быть потом сдвинут целиком поперёк линии (на прежнюю сторону, в отражённое место) — запись едет за
+        /// ним: середина и место надписи — на фактический сдвиг сегмента (проверка 27.11.2026: сдвиг «по заданному вектору»
+        /// расходился с фактическим, и надписи такого размера никто не держал). lost — записи без сегмента.
+        /// </summary>
+        private List<Tuple<PlacedText, DimensionSegment>> Match(Dimension dim, IEnumerable<PlacedText> group, double mm, out int lost)
+        {
+            lost = 0;
+            var result = new List<Tuple<PlacedText, DimensionSegment>>();
+            var segs = new List<DimensionSegment>();
+            foreach (DimensionSegment g in dim.Segments) segs.Add(g);
+            var origins = segs.Select(g => Try(() => g.Origin)).ToList();
+            var dir = (dim.Curve as Line)?.Direction;
+            var vd = (_doc.GetElement(dim.OwnerViewId) as View)?.ViewDirection;
+            XYZ Flat(XYZ v) => vd == null ? v : v - vd * v.DotProduct(vd);
+            var taken = new HashSet<int>();
+            foreach (var p in group)
+            {
+                if (p.Origin == null) { lost++; continue; }
+                var best = -1;
+                var bestDistance = double.MaxValue;
+                for (var i = 0; i < segs.Count; i++)
+                {
+                    if (taken.Contains(i) || origins[i] == null) continue;
+                    var dist = dir != null ? Math.Abs((origins[i] - p.Origin).DotProduct(dir)) : Flat(origins[i] - p.Origin).GetLength();
+                    if (dist < bestDistance) { bestDistance = dist; best = i; }
+                }
+                if (best < 0 || bestDistance * mm > 0.5) { lost++; continue; }
+                taken.Add(best);
+                var moved = Flat(origins[best] - p.Origin);
+                if (moved.GetLength() > 1e-9)
+                {
+                    if (p.Target != null) p.Target += moved;
+                    p.Origin = origins[best];
+                }
+                result.Add(Tuple.Create(p, segs[best]));
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// В конце вида (и ещё раз после сохранения вида): надписи размеров — где поставлены. Ушедшие (больше 0,3 мм листа в
+        /// плоскости вида) — назад, до двух раз: сдвинутые человеком — на поставленное место, не сдвинутые — на обычное место
+        /// Revit (ResetTextPosition; после сброса дальше 1 мм от запомненного обычного места — на запомненное). 27.11.2026, лист
+        /// 14, прогоны 15:58 и 16:09: при сохранении вида Revit увёл надписи цепочки, вернулись только записанные, а «100x6»,
+        /// «100x8», «200x3», «100x10» (не двигались человеком, не записывались) остались на длинных выносках.
+        /// </summary>
+        private void HoldPlaced(View view, string when)
         {
             if (_placed.Count == 0) return;
             var mm = 304.8 / Math.Max(1, view.Scale);
+            var vd = view.ViewDirection;
+            XYZ Flat(XYZ v) => v - vd * v.DotProduct(vd);
             var back = 0;
+            var reset = 0;
             var left = 0;
+            var lost = 0;
+            var far = 0.0;
             for (var pass = 0; pass < 3; pass++)
             {
-                var off = new List<Tuple<DimensionSegment, XYZ, XYZ>>();
-                foreach (var p in _placed)
+                var off = new List<Tuple<DimensionSegment, PlacedText>>();
+                lost = 0;
+                foreach (var group in _placed.GroupBy(p => p.Dim))
                 {
-                    if (!(_doc.GetElement(p.Item1) is Dimension dim) || p.Item2 >= dim.NumberOfSegments) continue;
-                    var seg = dim.Segments.get_Item(p.Item2);
-                    var now = Try(() => seg.TextPosition);
-                    if (now != null && now.DistanceTo(p.Item3) * mm > 0.3) off.Add(Tuple.Create(seg, p.Item3, p.Item4));
+                    if (!(_doc.GetElement(group.Key) is Dimension dim) || dim.NumberOfSegments == 0) { lost += group.Count(); continue; }
+                    var matched = Match(dim, group, mm, out var miss);
+                    foreach (var m in matched)
+                    {
+                        var p = m.Item1;
+                        var seg = m.Item2;
+                        var now = Try(() => seg.TextPosition);
+                        if (now == null || p.Target == null) continue;
+                        var gone = Flat(now - p.Target).GetLength() * mm;
+                        if (p.JustReset)
+                        {
+                            p.JustReset = false;
+                            // сброшена на обычное место: рядом с запомненным — держать там, где её поставил Revit
+                            if (gone <= 1) { p.Target = now; continue; }
+                            // Revit не вернул её — на запомненное обычное место
+                            p.Default = false;
+                        }
+                        if (gone > 0.3)
+                        {
+                            off.Add(Tuple.Create(seg, p));
+                            if (pass == 0) far = Math.Max(far, gone);
+                        }
+                    }
+                    lost += miss;
                 }
                 left = off.Count;
                 if (off.Count == 0 || pass == 2) break;
@@ -2498,10 +2651,21 @@ namespace RASv2.BlockMirrorRotation.Revit
                 {
                     try
                     {
-                        o.Item1.TextPosition = o.Item2;
-                        if (o.Item3 != null)
-                            try { o.Item1.LeaderEndPosition = o.Item3; }
-                            catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                        if (o.Item2.Default)
+                        {
+                            try
+                            {
+                                o.Item1.ResetTextPosition();
+                                o.Item2.JustReset = true;
+                                reset++;
+                                continue;
+                            }
+                            catch (Autodesk.Revit.Exceptions.ApplicationException)
+                            {
+                                // не сбрасывается — на запомненное место
+                            }
+                        }
+                        o.Item1.TextPosition = o.Item2.Target;
                         back++;
                     }
                     catch (Autodesk.Revit.Exceptions.ApplicationException)
@@ -2511,9 +2675,31 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
                 _doc.Regenerate();
             }
-            if (back > 0 || left > 0)
-                _report.Debug.Add($"надписи в конце вида | {view.Name} | перестроенных размеров сдвинуто к концу вида — возвращено {back}" +
-                                  (left > 0 ? $", не вернулось {left}" : ""));
+            foreach (var p in _placed) p.JustReset = false;
+            if (back > 0 || reset > 0 || left > 0 || lost > 0)
+                _report.Debug.Add($"надписи в конце вида | {view.Name} | {when}: ушли (до {far:0.#} мм листа) — возвращено {back}, " +
+                                  $"на обычное место {reset}" + (left > 0 ? $", не вернулось {left}" : "") +
+                                  (lost > 0 ? $", сегмент не найден {lost}" : ""));
+        }
+
+        /// <summary>После второго сохранения — только посмотреть: удержались ли надписи (строка в разбор, если нет).</summary>
+        private void CheckPlaced(View view)
+        {
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var vd = view.ViewDirection;
+            var gone = 0;
+            foreach (var group in _placed.GroupBy(p => p.Dim))
+            {
+                if (!(_doc.GetElement(group.Key) is Dimension dim) || dim.NumberOfSegments == 0) continue;
+                foreach (var m in Match(dim, group, mm, out _))
+                {
+                    var now = Try(() => m.Item2.TextPosition);
+                    if (now == null || m.Item1.Target == null) continue;
+                    var v = now - m.Item1.Target;
+                    if ((v - vd * v.DotProduct(vd)).GetLength() * mm > 0.3) gone++;
+                }
+            }
+            if (gone > 0) _report.Debug.Add($"надписи в конце вида | {view.Name} | после второго сохранения ушли снова: {gone}");
         }
 
         private static XYZ Try(Func<XYZ> get)
@@ -2701,11 +2887,12 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var mirroredAnnotation = fi.Category?.Id.Equals(new ElementId(BuiltInCategory.OST_GenericAnnotation)) == true && Safe(() => fi.Mirrored);
                 if (mirroredAnnotation)
                 {
-                    _report.AnnotationFamilies++;
                     var back = UnmirrorAnnotation(view, state, fi, s);
+                    // в счётчике и итоге — только те, что стоит посмотреть (строки по листам ищут «семейство отражено»)
+                    if (back != 2) _report.AnnotationFamilies++;
                     if (back != 2)
                         _report.Add(view, fi.Id, $"{fi.Category?.Name} «{fi.Symbol?.FamilyName}»", back == 1
-                            ? "семейство было отражено Revit (текст вверх ногами) — отражено обратно на своём месте; проверьте выноску"
+                            ? "семейство отражено Revit (текст был вверх ногами) — отражено обратно на своём месте; проверьте выноску"
                             : "семейство отражено Revit — текст может быть перевёрнут, выноска косой; вернуть не вышло — проверьте");
                 }
                 else if (before >= 0 && after >= 0 && before != after)
@@ -2859,8 +3046,16 @@ namespace RASv2.BlockMirrorRotation.Revit
                                 before = TagBox(tst.Head, tst.Text, tst.HasLeader ? null : tst.Box, state.Right, state.Up, mm);
                             var key = "м" + RevitCompat.Value(tag.Id);
                             _rowOf.TryGetValue(tag.Id, out var row);
+                            // марка там, куда её поставил плагин (отражённое место, ряд), — на месте: не двигать, налезание — в итог
+                            // (27.11.2026, лист 14: ряды марок опускались на 2 мм прямо на свою полку с засечками)
+                            SheetBox? expected = null;
+                            if (_tagHead.TryGetValue(tag.Id, out var want))
+                            {
+                                var dv = want - tag.TagHeadPosition;
+                                expected = now.Shift(dv.DotProduct(r) * mm, dv.DotProduct(u) * mm);
+                            }
                             items.Add(new LayoutItem { Key = key, What = "марка «" + Safe2(() => tag.TagText) + "»", Now = now, Before = before, Movable = true,
-                                                       Group = row });
+                                                       Group = row, Expected = expected });
                             elements[key] = tag;
                             break;
                         }
@@ -2959,6 +3154,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (!c.A.Now.Overlaps(c.B.Now, 0.5)) continue;
                 // двигается подвижная, которая сама не на своём отражённом месте; обе на месте — не двигать, в итог
                 var moving = c.A.Movable && !SheetLayout.AtPlace(c.A) ? c.A : c.B.Movable && !SheetLayout.AtPlace(c.B) ? c.B : null;
+                // налезают марки одного ряда — сдвиг ряда этого не исправит: в итог
+                if (moving != null && SheetLayout.Members(moving, items).Contains(moving == c.A ? c.B : c.A)) moving = null;
                 var move = moving == null ? null : SheetLayout.Escape(moving, items, 10, 1, 0.5);
                 if (move == null || !elements.TryGetValue(moving.Key, out var el))
                 {

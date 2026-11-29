@@ -110,7 +110,8 @@ namespace RASv2.BlockMirrorRotation.Logic
 
         /// <summary>Надпись и её ряд (марки вплотную, один Group) — двигаются вместе.</summary>
         public static List<LayoutItem> Members(LayoutItem item, IList<LayoutItem> items) =>
-            item.Group == null ? new List<LayoutItem> { item } : items.Where(i => ReferenceEquals(i, item) || i.Group == item.Group).ToList();
+            new[] { item }.Concat(item.Group == null ? Enumerable.Empty<LayoutItem>()
+                : items.Where(i => !ReferenceEquals(i, item) && i.Group == item.Group)).ToList();
 
         /// <summary>
         /// Наименьший сдвиг подвижной надписи вместе с её рядом (по x или по y, не больше limit мм), после которого она ни с чем

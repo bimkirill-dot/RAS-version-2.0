@@ -179,12 +179,16 @@ namespace RASv2.Tests
             {
                 // лист 14: ряд «5; 6» вплотную (и до отражения), марка разреза справа налезает на «5;» — раньше «5;» уходила на «6»
                 var five = new LayoutItem { Key = "5;", Now = new SheetBox(0, 0, 4, 3), Before = new SheetBox(10, 0, 14, 3), Movable = true };
-                var six = new LayoutItem { Key = "6", Now = new SheetBox(3.8, 0, 7, 3), Before = new SheetBox(13.8, 0, 17, 3), Movable = true };
+                // вплотную с настоящим перекрытием 0,6 мм — и до отражения (иначе правило «налезание не растёт» не проверяется)
+                var six = new LayoutItem { Key = "6", Now = new SheetBox(3.4, 0, 7, 3), Before = new SheetBox(13.4, 0, 17, 3), Movable = true };
                 var mark = new LayoutItem { Key = "марка разреза", Now = new SheetBox(-3, 1, 1, 6), Before = new SheetBox(-20, 1, -16, 6) };
                 var all = new[] { five, six, mark };
                 var alone = SheetLayout.Escape(five, all, 10);
                 Check(alone == null || five.Now.Shift(alone.Value.dx, alone.Value.dy).Overlap(six.Now) <= five.Now.Overlap(six.Now) + 0.01,
                       "одиночная «5;» налезла на «6» сильнее: " + alone);
+                Check(alone == null || alone.Value.dx <= 0, "одиночная «5;» ушла вправо, на «6»: " + alone);
+                Check(SheetLayout.Members(mark, all).Count == 1 && SheetLayout.Members(mark, new LayoutItem[0]).Count == 1,
+                      "надпись без ряда — не одна в своём ряду");
                 five.Group = six.Group = "ряд";
                 var row = SheetLayout.Escape(five, all, 10);
                 Check(row.HasValue, "ряду сдвига нет");
