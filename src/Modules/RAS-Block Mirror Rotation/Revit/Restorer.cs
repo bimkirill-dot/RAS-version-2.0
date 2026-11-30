@@ -33,7 +33,9 @@ namespace RASv2.BlockMirrorRotation.Revit
         public List<string> Notes = new List<string>();
         /// <summary>Разбор по каждому размеру и отметке — отдельным файлом рядом с журналом (13.11.2026: «ничего не изменилось»).</summary>
         public List<string> Debug = new List<string>();
-        public const int MaxRows = 3000;
+        // все строки — в список и в журнал (проверка 30.11.2026: при 3000 на всём блоке терялись строки «Revit удалил при
+        // отражении — восстановите вручную», они добавляются последними); предел — только от бесконечного роста
+        public const int MaxRows = 100000;
         public int RowsDropped;
 
         public void Add(View view, ElementId element, string what, string problem)
@@ -69,16 +71,60 @@ namespace RASv2.BlockMirrorRotation.Revit
         public Report Run(Snapshot snapshot, bool renameGrids, Action<int> progress)
         {
             _report.Notes.AddRange(snapshot.Skipped.Take(200));
-            foreach (var v in snapshot.Views) OldAnchor(v);
+            foreach (var v in snapshot.Views) Guard("якорь вида «" + v.Name + "»", () => OldAnchor(v));
+            var onSheets = new HashSet<ElementId>(snapshot.Views.Select(v => v.Id));
             for (var i = 0; i < snapshot.Views.Count; i++)
             {
-                progress?.Invoke(i);
-                RestoreView(snapshot.Views[i]);
+                var state = snapshot.Views[i];
+                // сбой одного вида — только этот вид (проверка 30.11.2026: исключение вне операции вида уходило из Run, и группа
+                // операций откатывала все уже восстановленные виды — 16.11 на всём блоке так и было, InvalidObjectException)
+                try
+                {
+                    progress?.Invoke(i);
+                    Dependent(state, onSheets);
+                    RestoreView(state);
+                }
+                catch (Exception ex)
+                {
+                    _report.ViewsFailed++;
+                    _report.Add(null, null, state.Name, "восстановление вида прервано — " + Line1(ex));
+                    _report.Debug.Add($"вид | {state.Name} | прерван вне операции вида — {ex.GetType().Name}: {Line1(ex)}");
+                }
             }
-            Sections(snapshot);
-            CheckViewports(snapshot);
-            if (renameGrids) RenameGrids();
+            Guard("линии разрезов на планах", () => Sections(snapshot));
+            Guard("виды на листах — на место", () => CheckViewports(snapshot));
+            if (renameGrids) Guard("переименование осей", RenameGrids);
             return _report;
+        }
+
+        /// <summary>Шаг после видов: сбой — строка итога, сделанное на видах остаётся (проверка 30.11.2026).</summary>
+        private void Guard(string what, Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                _report.Add(null, null, what, "не выполнено — " + Line1(ex));
+                _report.Debug.Add($"{what} | не выполнено — {ex.GetType().Name}: {Line1(ex)}");
+            }
+        }
+
+        private static string Line1(Exception ex) => (ex.Message ?? "").Split('\n')[0].Trim();
+
+        /// <summary>
+        /// Зависимый вид, основного которого нет на листах: его марки, размеры, отметки и тексты принадлежат основному виду
+        /// (OwnerViewId) и не запоминаются — строка в итог, а не молча (проверка 30.11.2026). Основной на листе — его оформление
+        /// восстанавливается с ним.
+        /// </summary>
+        private void Dependent(ViewState state, HashSet<ElementId> onSheets)
+        {
+            if (!(_doc.GetElement(state.Id) is View view)) return;
+            var primary = view.GetPrimaryViewId();
+            if (primary == null || primary == ElementId.InvalidElementId || onSheets.Contains(primary)) return;
+            _report.Add(view, null, "вид", "зависимый вид — марки, размеры, отметки и тексты на нём принадлежат основному виду (его нет на листах) " +
+                                          "и не восстановлены, проверьте");
         }
 
         /// <summary>
@@ -219,7 +265,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 catch (Exception ex)
                 {
                     t.RollBack();
-                    if (!again)
+                    // сбой внутри Revit (External component…) — не повторять: на тех же видах он повторяется (12–13.11.2026)
+                    if (!again && !(ex is System.Runtime.InteropServices.SEHException))
                     {
                         _report.Debug.Add($"вид | {view.Name} | прерван ({ex.Message.Split('\n')[0]}) — ещё раз без перестройки размеров по граням стержней");
                         Again(state);
@@ -3125,8 +3172,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                     new SheetBox(whole.X1 - 12, whole.Y0, whole.X1, whole.Y1)
                 };
                 var vname = viewer.get_Parameter(BuiltInParameter.VIEW_NAME)?.AsString() ?? viewer.Name;
-                // до отражения — концы прежней марки (картинка отражена: левый конец теперь — бывший правый); не запомнено —
-                // далеко, налезание на конец марки всегда новое
+                // до отражения — концы прежней марки (картинка отражена: левый конец теперь — бывший правый); не запомнено (на
+                // планах места значков не запоминаются) — налезание на неё не считается новым, как у всего без места до отражения
+                // (проверка 30.11.2026: на планах каждая линия разреза и фрагмент давали ложные «налезает», своя рамка — тоже)
                 SheetBox[] was = null;
                 var wm = state.Marks.FirstOrDefault(m => m.Id == viewer.Id);
                 if (wm?.Box != null)
@@ -3142,7 +3190,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
                 for (var i = 0; i < ends.Length; i++)
                     items.Add(new LayoutItem { Key = "в" + RevitCompat.Value(viewer.Id) + "." + i, What = "марка разреза «" + vname + "»", Now = ends[i],
-                                               Before = was != null ? was[i] : new SheetBox(-1e9, -1e9, -1e9 + 1, -1e9 + 1) });
+                                               Before = was != null ? was[i] : (SheetBox?)null });
             }
             // картинка вида отражена — по ширине и (или) по высоте листа
             var flipX = MapVector(state.Right).DotProduct(r) < 0;

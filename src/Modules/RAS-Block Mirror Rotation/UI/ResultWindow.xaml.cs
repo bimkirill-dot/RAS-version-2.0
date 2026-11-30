@@ -59,7 +59,14 @@ namespace RASv2.BlockMirrorRotation.UI
 
         private void Rows_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (Rows.SelectedItem is Row row && (row.ViewId != null || row.ElementId != null)) _show(row.ViewId, row.ElementId);
+            try
+            {
+                if (Rows.SelectedItem is Row row && (row.ViewId != null || row.ElementId != null)) _show?.Invoke(row.ViewId, row.ElementId);
+            }
+            catch (Exception)
+            {
+                // показать не вышло — окно итога остаётся, исключение не уходит в Revit
+            }
         }
 
         private void OpenLog_Click(object sender, RoutedEventArgs e)

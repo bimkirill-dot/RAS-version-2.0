@@ -90,8 +90,13 @@ namespace RASv2.BlockMirrorRotation
                 }
                 if (_pending != null && _pending.Doc.IsValidObject && DateTime.Now - _pending.Posted < Wait && !_pending.Changed)
                 {
-                    TaskDialog.Show(Title, "Плагин ещё ждёт команду Revit «Отразить проект», запущенную раньше. Выполните или отмените её окно.");
-                    return;
+                    // окно «Отразить проект» закрыли без отражения — не ждать 15 минут (проверка 30.11.2026)
+                    var answer = TaskDialog.Show(Title, "Плагин ещё ждёт команду Revit «Отразить проект», запущенную раньше.\n\n" +
+                                                        "Если её окно закрыто без отражения — перестать ждать и начать заново?",
+                                                 TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No, TaskDialogResult.No);
+                    if (answer != TaskDialogResult.Yes) return;
+                    Clear();
+                    _context.Log.Info("Отразить блок: ожидание «Отразить проект» снято человеком");
                 }
                 var busy = BusyWorksets(doc, app.Application.Username);
                 if (busy != null)
@@ -116,9 +121,19 @@ namespace RASv2.BlockMirrorRotation
                         _context.Log.Error("Отразить блок: запомненное отражение не прочитано — " + savedPath, ex);
                     }
                 }
-                var window = new MirrorWindow(views.Count, savedInfo);
+                // «Только вернуть» по умолчанию — только для запомненного этой модели; чужое (модель сохранена под другим именем)
+                // — можно выбрать, но не выбрано (проверка 30.11.2026: на новом блоке по Enter возвращалось бы чужое оформление)
+                var own = savedPath != null && string.Equals(savedPath, SnapshotFile.PathFor(_context.LocalDataDir, doc), StringComparison.OrdinalIgnoreCase);
+                var window = new MirrorWindow(views.Count, savedInfo, own);
                 new WindowInteropHelper(window).Owner = app.MainWindowHandle;
                 if (window.ShowDialog() != true) return;
+                if (_show == null)
+                {
+                    // внешнее событие («показать элемент» из итога) создаётся только в команде Revit — здесь, до выбора режима
+                    // (проверка 30.11.2026: «Только вернуть» первым запуском — щелчок по строке итога падал, события не было)
+                    _showHandler = new ShowElement(_context.Log);
+                    _show = ExternalEvent.Create(_showHandler);
+                }
                 if (window.Mode == MirrorMode.RestoreOnly)
                 {
                     SavedRun saved;
@@ -155,13 +170,6 @@ namespace RASv2.BlockMirrorRotation
                 {
                     var only = new HashSet<ElementId>(SheetShots.Sheets(doc, window.ShotsFilterText).SelectMany(s => s.GetAllPlacedViews()));
                     views = views.Where(v => only.Contains(v.Id)).ToList();
-                }
-
-                if (_show == null)
-                {
-                    // внешнее событие создаётся только в команде Revit — здесь
-                    _showHandler = new ShowElement(_context.Log);
-                    _show = ExternalEvent.Create(_showHandler);
                 }
 
                 Snapshot snapshot;
@@ -375,8 +383,20 @@ namespace RASv2.BlockMirrorRotation
                     using (var group = new TransactionGroup(doc, "RAS: оформление после отражения"))
                     {
                         group.Start();
-                        report = new Restorer(doc, map).Run(p.Snapshot, p.RenameGrids, i => progress.Step(i, views[i].Name));
-                        group.Assimilate();
+                        try
+                        {
+                            report = new Restorer(doc, map).Run(p.Snapshot, p.RenameGrids, i => progress.Step(i, views[i].Name));
+                        }
+                        finally
+                        {
+                            // и при сбое — сделанное на видах остаётся одним Ctrl+Z (DECISIONS.md: «восстановление прервалось —
+                            // сделанное остаётся»; проверка 30.11.2026: без этого откатывались все виды)
+                            if (group.HasStarted() && !group.HasEnded())
+                            {
+                                try { group.Assimilate(); }
+                                catch (Exception ex) { _context.Log.Error("Отразить блок: операции восстановления не объединены", ex); }
+                            }
+                        }
                     }
                 }
                 finally

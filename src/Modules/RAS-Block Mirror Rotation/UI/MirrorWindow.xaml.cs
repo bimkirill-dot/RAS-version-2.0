@@ -18,7 +18,7 @@ namespace RASv2.BlockMirrorRotation.UI
     {
         private readonly int _views;
 
-        public MirrorWindow(int views, string saved)
+        public MirrorWindow(int views, string saved, bool own)
         {
             RASv2.Core.WindowTheme.Apply(this);
             InitializeComponent();
@@ -31,8 +31,9 @@ namespace RASv2.BlockMirrorRotation.UI
             }
             else
             {
-                ModeRestoreText.Text = "Только вернуть оформление — по запомненному: " + saved;
-                ModeRestore.IsChecked = true;
+                ModeRestoreText.Text = "Только вернуть оформление — по запомненному: " + saved + (own ? "" : " (другая модель)");
+                if (own) ModeRestore.IsChecked = true;
+                else ModeFull.IsChecked = true;
             }
         }
 
