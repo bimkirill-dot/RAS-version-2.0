@@ -29,7 +29,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             return new RevitFailure { Text = text, Error = m.GetSeverity() != FailureSeverity.Warning, Ids = m.GetFailingElementIds().ToList() };
         }
 
-        /// <summary>Строки итога; elsewhere — элементов не на видах листов (только в журнале числом).</summary>
+        /// <summary>Строки итога; elsewhere — элементов не на видах листов (числом; арматура — и строкой с номером).</summary>
         public static void AddRows(Document doc, Snapshot snap, IEnumerable<RevitFailure> failures, Report report)
         {
             var texts = new Dictionary<ElementId, List<string>>();
@@ -47,6 +47,16 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (!snap.ModelViews.TryGetValue(kv.Key, out var views) || views.Count == 0)
                 {
                     report.RevitElsewhere++;
+                    // арматура не на видах листов — тоже строкой с номером (проверка 30.11.2026: 53 удалённых стержня были только
+                    // числом в журнале, спецификации арматуры менялись молча)
+                    if (!kv.Value.Any(t => t.IndexOf("арматур", System.StringComparison.OrdinalIgnoreCase) >= 0)) continue;
+                    var aliveHere = doc.GetElement(kv.Key) != null;
+                    ElementId showHere = aliveHere ? kv.Key
+                        : snap.Hosts.TryGetValue(kv.Key, out var hostHere) && doc.GetElement(hostHere) != null ? hostHere : null;
+                    snap.ModelNames.TryGetValue(kv.Key, out var nameHere);
+                    report.Add(null, showHere, (nameHere ?? "элемент " + RASv2.Core.RevitCompat.Value(kv.Key)) + (aliveHere ? "" : " (удалён)"),
+                               "Revit при отражении (не на видах листов): " + string.Join("; ", kv.Value) +
+                               (aliveHere ? " — проверьте элемент" : " — Revit удалил элемент, восстановите вручную"));
                     continue;
                 }
                 var alive = doc.GetElement(kv.Key) != null;

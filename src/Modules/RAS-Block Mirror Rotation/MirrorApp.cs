@@ -334,7 +334,8 @@ namespace RASv2.BlockMirrorRotation
                 const double mm = 0.001 / 0.3048;
                 if (map == null)
                 {
-                    Fail(app, journal, "Не удалось понять, как Revit отразил модель (мало элементов модели с точкой) — оформление не восстановлено.");
+                    Fail(app, journal, "Не удалось понять, как Revit отразил модель (мало элементов модели с точкой) — оформление не восстановлено." +
+                                       Lost(doc, p, journal));
                     return;
                 }
                 journal.AppendLine(string.Format(CultureInfo.InvariantCulture,
@@ -352,7 +353,7 @@ namespace RASv2.BlockMirrorRotation
                 if (!map.IsMirror(1e-4) || map.Residual > mm)
                 {
                     Fail(app, journal, "Модель изменилась, но не как отражение целиком (часть элементов сдвинулась иначе) — оформление не восстановлено. " +
-                                       "Если это ошибка, отмените (Ctrl+Z) и пришлите разработчику журнал.");
+                                       "Если это ошибка, отмените (Ctrl+Z) и пришлите разработчику журнал." + Lost(doc, p, journal));
                     return;
                 }
 
@@ -450,9 +451,12 @@ namespace RASv2.BlockMirrorRotation
             {
                 _context.Log.Error("Отразить блок: оформление не восстановлено", ex);
                 journal.AppendLine("Ошибка: " + ex);
+                var lost = "";
+                try { lost = Lost(p.Doc, p, journal); }
+                catch (Exception) { /* без списка удалённого */ }
                 Save(journal);
                 TaskDialog.Show(Title, "Восстановление оформления прервалось — подробности в журнале плагина («О плагине» → «Показать журнал ошибок»). " +
-                                       "Отражение осталось; отменить всё — Ctrl+Z.");
+                                       "Отражение осталось; отменить всё — Ctrl+Z." + lost);
             }
         }
 
@@ -566,6 +570,19 @@ namespace RASv2.BlockMirrorRotation
             foreach (var e in errors.Take(20)) line.Append(Environment.NewLine + "  снимок не вышел — " + e);
             if (errors.Count > 20) line.Append(Environment.NewLine + "  … и ещё " + (errors.Count - 20));
             return line.ToString();
+        }
+
+        /// <summary>
+        /// Что Revit сам удалил при отражении — и когда оформление не восстановлено: число в сообщение, номера — в журнал (проверка
+        /// 30.11.2026: при сбое о 390 удалённых стержнях не говорилось). Ничего не удалено — пусто.
+        /// </summary>
+        private static string Lost(Document doc, Pending p, StringBuilder journal)
+        {
+            var ids = p.Failures.Where(f => f.Ids != null && f.Ids.Count <= RevitLosses.MaxIds).SelectMany(f => f.Ids).Distinct()
+                .Where(id => doc.GetElement(id) == null).ToList();
+            if (ids.Count == 0) return "";
+            journal.AppendLine($"Revit при отражении удалил элементов: {ids.Count} — " + string.Join(", ", ids.Select(RevitCompat.Value)));
+            return $"\n\nRevit при отражении сам удалил элементов: {ids.Count} (номера — в журнале).";
         }
 
         private void Fail(UIApplication app, StringBuilder journal, string message)

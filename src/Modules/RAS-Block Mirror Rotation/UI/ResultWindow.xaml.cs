@@ -41,9 +41,10 @@ namespace RASv2.BlockMirrorRotation.UI
                            ", оставлены у своих элементов — " + report.DimensionsMirrored + ", значения изменились — " +
                            report.DimensionsChanged + "), построено заново — " + report.DimensionsRebuilt + ", текстов — " + report.Texts +
                            (report.Renamed > 0 ? ", осей переименовано — " + report.Renamed : "") + ".\n" +
-                           (report.RevitDeleted + report.RevitKept > 0
+                           (report.RevitDeleted + report.RevitKept + report.RevitElsewhere > 0
                                ? "Revit сам при отражении: удалил на видах листов — " + report.RevitDeleted + ", предупредил (элемент остался) — " +
-                                 report.RevitKept + " — в списке ниже, по листам.\n"
+                                 report.RevitKept + (report.RevitElsewhere > 0 ? ", элементов не на видах листов — " + report.RevitElsewhere + " (арматура — тоже в списке)" : "") +
+                                 " — в списке ниже.\n"
                                : "") +
                            (problems == 0 ? "Всё на месте — проверять листы не нужно." : "Требует внимания: " + problems +
                             (report.RowsDropped > 0 ? " (в списке — первые " + report.Rows.Count + ", все — в журнале)" : "") + ".");

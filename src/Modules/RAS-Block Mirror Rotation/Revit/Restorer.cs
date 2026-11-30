@@ -240,6 +240,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // не двигались, и Revit откатил весь вид — оси тоже остались как после отражения)
                     _placed.Clear();
                     _tagHead.Clear();
+                    _rowsCleared.Clear();
                     var pinned = Unpin(state);
                     foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, state, d));
                     var heads = TagHeads(view, state);
@@ -919,6 +920,11 @@ namespace RASv2.BlockMirrorRotation.Revit
             vp.SetBoxCenter(vp.GetBoxCenter() + new XYZ(dx, dy, 0));
             _report.ViewportsInside++;
             _report.Debug.Add(head + $"выходил за лист — сдвинут внутрь на {dx * 304.8:0.#} / {dy * 304.8:0.#} мм (вправо / вверх)");
+            // заметный сдвиг — строка итога: чертёж мог наехать на соседние виды, заголовок остаётся на прежнем месте (проверка
+            // 30.11.2026: СЖм-10 — на 55 мм, молча)
+            if (Math.Sqrt(dx * dx + dy * dy) * 304.8 > 5 && _insideRows.Add(view.Id))
+                _report.Add(view, vp.Id, "видовой экран", $"после отражения выходил за лист — сдвинут внутрь на {Math.Sqrt(dx * dx + dy * dy) * 304.8:0} мм, " +
+                                                         "заголовок вида остался на прежнем месте — проверьте лист");
         }
 
         // ── оси и уровни ──
@@ -984,6 +990,12 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         // ряды марок вплотную (TagHeads) — для проверки листа: ряд двигается целиком
         private readonly Dictionary<ElementId, string> _rowOf = new Dictionary<ElementId, string>();
+
+        // ряды, уже отодвинутые от размеров (Clear) на этом виде
+        private readonly HashSet<string> _rowsCleared = new HashSet<string>();
+
+        // виды, о сдвиге которых внутрь листа уже есть строка итога
+        private readonly HashSet<ElementId> _insideRows = new HashSet<ElementId>();
 
         /// <summary>
         /// Головы марок, стоявших до отражения в ряд вплотную, — фразой «X1; Ш1», «1; 2» (25.11.2026, лист 15 Фм-1: отражённые
@@ -1499,6 +1511,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (lost > 0)
                 _report.Add(view, created.Id, "размер " + RevitCompat.Value(created.Id),
                             "построен заново без " + lost + " ссылок: элементов больше нет");
+            // и перестроенный — сверка значений (проверка 30.11.2026: перестроенный с другими значениями молчал)
+            else CheckValues(view, created, s, false);
         }
 
         /// <summary>
@@ -1851,17 +1865,43 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (_kept.Count == 0 || !s.HasLeader || state.Model == null || state.Anchor == null || state.Right == null) return;
             var tag = _doc.GetElement(s.Id) as IndependentTag;
             if (tag == null || !tag.HasLeader) return;
+            // ряд марок вплотную («1; 2») — одним сдвигом на весь ряд, по габариту ряда (проверка 30.11.2026, лист 31: марки ряда
+            // отодвигались от размеров по одной в одну точку — «1;2» стало «12»); марка ряда без выноски — ряд не трогать
+            var members = new List<IndependentTag> { tag };
+            if (_rowOf.TryGetValue(s.Id, out var rowKey))
+            {
+                if (!_rowsCleared.Add(rowKey)) return;
+                members = _rowOf.Where(kv => kv.Value == rowKey).Select(kv => _doc.GetElement(kv.Key) as IndependentTag).ToList();
+                if (members.Any(m => m == null || !m.HasLeader || m.OwnerViewId != view.Id)) return;
+            }
             var a = state.Anchor;
             // габарит чертежа относительно якоря (до отражения; после — тот же: чертёж отражён вокруг якоря)
             double x0 = state.Model[0] - a.DotProduct(state.Right), x1 = state.Model[1] - a.DotProduct(state.Right);
             double y0 = state.Model[2] - a.DotProduct(state.Up), y1 = state.Model[3] - a.DotProduct(state.Up);
-            var rel = tag.TagHeadPosition - Map(a);
-            var hx = rel.DotProduct(view.RightDirection);
-            var hy = rel.DotProduct(view.UpDirection);
             var scale = Math.Max(1, view.Scale);
-            // ширина текста марки — по числу знаков, 2,5 мм шрифт
-            var text = tag.TagText ?? "";
-            var width = text.Split('\n').Max(l => l.Length) * 0.7 * 2.5;
+            var mmFt = scale / 304.8;
+            // голова и половины марки (по ширине и по высоте) — у каждой марки ряда; ряд — по общему габариту
+            double xLo = double.MaxValue, xHi = double.MinValue, yLo = double.MaxValue, yHi = double.MinValue;
+            var texts = new List<string>();
+            foreach (var m in members)
+            {
+                var relM = m.TagHeadPosition - Map(a);
+                var mx = relM.DotProduct(view.RightDirection);
+                var my = relM.DotProduct(view.UpDirection);
+                // ширина текста марки — по числу знаков, 2,5 мм шрифт
+                var mText = m.TagText ?? "";
+                var mWidth = mText.Split('\n').Max(l => l.Length) * 0.7 * 2.5;
+                var mHalf = (Math.Max(1, mText.Split('\n').Length) * 3.5 / 2 + 1) * mmFt;
+                var mTw = (mWidth / 2 + 1) * mmFt;
+                xLo = Math.Min(xLo, mx - mTw);
+                xHi = Math.Max(xHi, mx + mTw);
+                yLo = Math.Min(yLo, my - mHalf);
+                yHi = Math.Max(yHi, my + mHalf);
+                texts.Add(mText.Replace("\n", " "));
+            }
+            var hx = (xLo + xHi) / 2;
+            var hy = (yLo + yHi) / 2;
+            var text = string.Join(" ", texts);
             double move = 0;
             XYZ dir = null;
             var left = _kept.Where(k => k.Key && k.Value < x0).Select(k => k.Value).ToList();
@@ -1871,10 +1911,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             // 19.11.2026, лист 7 Фм-1: марка «1» снизу плана ушла за цепочку по осям — в кружки осей, выноска через «4900».
             // Теперь: марка не ложится на полосу размеров — не трогать; ложится — сначала между чертежом и размерами, если там
             // хватает места, и только иначе — за размеры. Полоса размеров — их линии плюс текст (4 мм листа к чертежу) и 1 мм
-            var mmFt = scale / 304.8;
-            var lines = Math.Max(1, text.Split('\n').Length);
-            var half = (lines * 3.5 / 2 + 1) * mmFt;
-            var tw = (width / 2 + 1) * mmFt;
+            var half = (yHi - yLo) / 2;
+            var tw = (xHi - xLo) / 2;
             string how = null;
             // сторона: координата головы, край чертежа, линии размеров, «наружу» (+1 / −1), половина марки поперёк
             bool Side(double h, double edge, List<double> dims, int outward, double size, XYZ axis)
@@ -1906,9 +1944,10 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (!Side(hx, x0, left, -1, tw, view.RightDirection) && !Side(hx, x1, right, 1, tw, view.RightDirection) &&
                 !Side(hy, y0, below, -1, half, view.UpDirection)) Side(hy, y1, above, 1, half, view.UpDirection);
             if (dir == null || Math.Abs(move) < 0.2 * mmFt) return;
-            tag.TagHeadPosition += dir * move;
-            _report.TagsMoved++;
-            _report.Debug.Add($"марка | {view.Name} | {RevitCompat.Value(s.Id)} | «{text.Replace("\n", " ")}» | {how} — на {Math.Abs(move) * 304.8 / scale:0.#} мм листа");
+            foreach (var m in members) m.TagHeadPosition += dir * move;
+            _report.TagsMoved += members.Count;
+            _report.Debug.Add($"марка | {view.Name} | {RevitCompat.Value(s.Id)}" + (members.Count > 1 ? $" (ряд из {members.Count})" : "") +
+                              $" | «{text}» | {how} — на {Math.Abs(move) * 304.8 / scale:0.#} мм листа");
         }
 
         /// <summary>Размерная линия до отражения — за габаритом модели на виде (поперёк линии); габарита нет — нет.</summary>
@@ -2148,11 +2187,29 @@ namespace RASv2.BlockMirrorRotation.Revit
             string.Format(CultureInfo.InvariantCulture, "({0:0.###}; {1:0.###}; {2:0.###})", v.X, v.Y, v.Z);
 
         /// <summary>Значения размера — те же, что до отражения (порядок цепочки отражение переворачивает); иначе — строка итога.</summary>
-        private void CheckValues(View view, Dimension dim, DimensionState s)
+        private void CheckValues(View view, Dimension dim, DimensionState s, bool order = true)
         {
-            if (s.Values.Count == 0 || SameValues(dim, s)) return;
+            if (s.Values.Count == 0) return;
+            if (!SameValues(dim, s))
+            {
+                _report.DimensionsChanged++;
+                _report.Add(view, dim.Id, "размер " + RevitCompat.Value(dim.Id), "значения изменились: было " + Mm(s.Values) + ", стало " + Mm(Values(dim)));
+                return;
+            }
+            // те же значения, но в другом порядке (и не в обратном) — после отражения размер взял другую грань стержня:
+            // «40 / 60 / 60 / 40» → «60 / 40 / 40 / 60» (проверка 30.11.2026: сверка по сортированным значениям этого не видела);
+            // только строка итога. У перестроенного размера Revit нумерует сегменты по-своему — там порядок не сверяется
+            var now = Values(dim);
+            if (!order || now.Count < 3 || InOrder(s.Values, now) || InOrder(s.Values, Enumerable.Reverse(now).ToList())) return;
             _report.DimensionsChanged++;
-            _report.Add(view, dim.Id, "размер " + RevitCompat.Value(dim.Id), "значения изменились: было " + Mm(s.Values) + ", стало " + Mm(Values(dim)));
+            _report.Add(view, dim.Id, "размер " + RevitCompat.Value(dim.Id), "значения переставлены: было " + Mm(s.Values) + ", стало " + Mm(now) +
+                                                                            " — вероятно, ссылка ушла на другую грань стержня, проверьте");
+        }
+
+        private static bool InOrder(List<double> a, List<double> b)
+        {
+            const double tolerance = 0.5 / 304.8;
+            return a.Count == b.Count && a.Zip(b, (x, y) => Math.Abs(x - y)).All(d => d < tolerance);
         }
 
         private static List<double> Values(Dimension dim)
