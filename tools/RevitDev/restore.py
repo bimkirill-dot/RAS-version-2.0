@@ -151,7 +151,9 @@ group.Start()
 report = None
 shots = None
 try:
-    report = M(Restorer, 'Run', restorer, sub, False, None)
+    # оси переименовываются, как делает разработчик (01.12.2026: «мы и так оси переназываем, чтобы снизу вверх шли А Б В»);
+    # rename: false — без переименования
+    report = M(Restorer, 'Run', restorer, sub, bool(args.get('rename', True)), None)
     if args.get('shots', True):
         errors = ListOf(clr.GetClrType(str))
         n = M(SheetShots, 'Export', None, doc, sheetIds, os.path.join(out, u'после'), None, errors)
