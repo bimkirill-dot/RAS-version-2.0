@@ -110,6 +110,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             Guard("линии разрезов на планах", () => Sections(snapshot));
             Guard("виды на листах — на место", () => CheckViewports(snapshot));
             if (renameGrids) Guard("переименование осей", RenameGrids);
+            if (_repin.Count > 0) Guard("закрепить оси снова", Repin);
             return _report;
         }
 
@@ -408,6 +409,9 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         private readonly Dictionary<ElementId, TurnInfo> _turned = new Dictionary<ElementId, TurnInfo>();
 
+        // оси и уровни, откреплённые перед разворотом вида, — закрепить снова в конце (Run)
+        private readonly HashSet<ElementId> _repin = new HashSet<ElementId>();
+
         // вид, оформление которого восстанавливается сейчас: развёрнут ли он и на сколько переехала его плоскость (Map)
         private TurnInfo _turn;
         private XYZ _shift;
@@ -545,6 +549,25 @@ namespace RASv2.BlockMirrorRotation.Revit
                 options.SetFailuresPreprocessor(new QuietWarnings(errors));
                 t.SetFailureHandlingOptions(options);
                 t.Start();
+                // оси и уровни вида — открепить до поворота: закреплённые Revit мог не перестроить на виде (разработчик, 01.12.2026,
+                // лист 31: оси сечения 1-1 после поворота без своих концов на виде); закрепляются снова в конце
+                var pinnedDatums = 0;
+                foreach (var dp in new FilteredElementCollector(_doc, view.Id).OfClass(typeof(Grid)).Cast<Element>()
+                             .Concat(new FilteredElementCollector(_doc, view.Id).OfClass(typeof(Level)).Cast<Element>()))
+                {
+                    if (!dp.Pinned) continue;
+                    try
+                    {
+                        dp.Pinned = false;
+                        _repin.Add(dp.Id);
+                        pinnedDatums++;
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException)
+                    {
+                        // не открепляется — как есть
+                    }
+                }
+                if (pinnedDatums > 0) why.Add($"откреплено осей и уровней {pinnedDatums}");
                 // 1) значок вида — на 180° вокруг вертикали через середину рамки
                 if (viewer != null)
                     how = TryTurn(view, state, center, size, why, "значок повёрнут", () =>
@@ -580,7 +603,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             var shift = flat ? XYZ.Zero : n * (view.Origin - origin).DotProduct(n);
             _turned[view.Id] = new TurnInfo { Center = center, Shift = shift, Flat = flat };
             _report.ViewsTurned++;
-            _report.Debug.Add(head + before + $" → вправо {P(view.RightDirection)}, вверх {P(view.UpDirection)}, взгляд {P(view.ViewDirection)} | {how}; " +
+            _report.Debug.Add(head + before + (why.Count > 0 ? " | " + string.Join("; ", why) : "") + $" → вправо {P(view.RightDirection)}, вверх {P(view.UpDirection)}, взгляд {P(view.ViewDirection)} | {how}; " +
                               (flat ? "сечение — в своей плоскости" : $"плоскость вида переехала на {shift.GetLength() * 304.8:0} мм (глубина рамки " +
                                                                        $"{Math.Abs(size.Z) * 304.8:0} мм, дальняя подрезка {(far == 0 ? "выключена" : "включена")})"));
             KeepDatums(view, state, viewer, center, size, how, datumsBefore);
@@ -705,6 +728,23 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 try { if (System.IO.Directory.Exists(temp)) System.IO.Directory.Delete(temp, true); }
                 catch (Exception) { /* временная папка занята — не мешает */ }
+            }
+        }
+
+        private void Repin()
+        {
+            using (var t = new Transaction(_doc, "RAS: закрепить оси снова"))
+            {
+                t.Start();
+                var n = 0;
+                foreach (var id in _repin)
+                    if (_doc.GetElement(id) is Element e && !e.Pinned)
+                    {
+                        try { e.Pinned = true; n++; }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException) { /* не закрепляется — как есть */ }
+                    }
+                t.Commit();
+                _report.Debug.Add($"оси после разворота | закреплено снова осей и уровней {n}");
             }
         }
 
