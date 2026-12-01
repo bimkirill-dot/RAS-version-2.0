@@ -90,6 +90,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _turn = TurnOf(state.Id);
                     _shift = _turn?.Shift;
                     _sheet = _turn != null && _turn.Flat && state.Anchor != null && state.Right != null && state.Up != null;
+                    if (_sheet) Guard("середина сечения «" + state.Name + "»", () => SheetAnchor(state));
                     Dependent(state, onSheets);
                     RestoreView(state);
                 }
@@ -459,6 +460,46 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
         }
 
+        /// <summary>
+        /// Якорь развёрнутого сечения сверху вниз, где оформление — как на листе (Put): середина по высоте вида — середина
+        /// элементов, у которых марки (стержни в стене), а не середина всей модели на виде. Чертёж отражён сверху вниз вокруг
+        /// якоря: при якоре мимо стены стена уезжала от своих марок и размеров (01.12.2026, прогон 15:27, сечение 1-1 листа 29:
+        /// стена поднялась, марки «6;7» легли на неё). Место якоря на листе — сдвиг на ту же разницу (как в OldAnchor).
+        /// </summary>
+        private void SheetAnchor(ViewState state)
+        {
+            if (!(_doc.GetElement(state.Id) is View view)) return;
+            var up = view.UpDirection;
+            double lo = double.MaxValue, hi = double.MinValue;
+            foreach (var t in state.Tags)
+            {
+                if (!(_doc.GetElement(t.Id) is IndependentTag tag)) continue;
+                ICollection<ElementId> ids;
+                try { ids = tag.GetTaggedLocalElementIds(); }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
+                foreach (var id in ids)
+                {
+                    var box = _doc.GetElement(id) is Element e ? Snapshot.BoxOf(e, view) : null;
+                    if (box == null) continue;
+                    lo = Math.Min(lo, Math.Min(box[0].DotProduct(up), box[1].DotProduct(up)));
+                    hi = Math.Max(hi, Math.Max(box[0].DotProduct(up), box[1].DotProduct(up)));
+                }
+            }
+            if (lo > hi) return;
+            // по высоте вида: середина марок сейчас (отражённая) от отражённого якоря; до отражения — с другим знаком
+            var delta = (lo + hi) / 2 - MapModel(state.Anchor).DotProduct(up);
+            var d = state.Up * -delta;
+            double x = d.DotProduct(state.Right) / state.Scale, y = d.DotProduct(state.Up) / state.Scale;
+            var rotation = (_doc.GetElement(state.ViewportId) as Viewport)?.Rotation ?? ViewportRotation.None;
+            var sheet = rotation == ViewportRotation.Clockwise ? new XYZ(y, -x, 0)
+                : rotation == ViewportRotation.Counterclockwise ? new XYZ(-y, x, 0) : new XYZ(x, y, 0);
+            state.Anchor = state.Anchor + d;
+            if (state.AnchorOnSheet != null) state.AnchorOnSheet = state.AnchorOnSheet + sheet;
+            state.AnchorWhat = "середина элементов с марками";
+            _report.Debug.Add($"якорь | {state.Name} | сечение как на листе — по середине элементов с марками: сдвиг {Math.Abs(delta) * 304.8:0} мм модели, " +
+                              $"{sheet.GetLength() * 304.8:0.#} мм листа");
+        }
+
         /// <summary>Значки видов (разрезы, сечения, выноски) по имени вида.</summary>
         private Dictionary<string, List<Element>> Viewers()
         {
@@ -644,6 +685,19 @@ namespace RASv2.BlockMirrorRotation.Revit
                 way.Item3();
                 _report.OthersTurned++;
                 _report.Debug.Add(head + $"не на месте ({now:0.#} мм листа) — {way.Item1}, осталось {after:0.#} мм");
+                return;
+            }
+            // сечение как на листе: габарит не годится для сверки (линии обрыва — 425 мм листа от места при любом способе, прогон
+            // 01.12.2026 15:27) — по правилу вида: Revit поворачивает оформление вместе с видом (на разрезе «Фрагмент 16» так
+            // встали все 93), значит повернуть обратно и отразить поперёк высоты
+            if (_sheet && ways.Count > 1)
+            {
+                var way = ways[ways.Count - 1];
+                way.Item3();
+                _report.OthersTurned++;
+                _report.Debug.Add(head + $"не на месте по габариту ({now:0.#} мм листа; способы: " +
+                                  string.Join(", ", ways.Select(w => Off(w.Item2.OfPoint(c)).ToString("0.#", CultureInfo.InvariantCulture))) +
+                                  $" мм) — по правилу вида: {way.Item1}");
                 return;
             }
             _report.Debug.Add(head + $"не на месте ({now:0.#} мм листа), ни один способ не ставит на место — не трогаю");
