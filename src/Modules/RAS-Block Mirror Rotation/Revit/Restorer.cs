@@ -1167,13 +1167,29 @@ namespace RASv2.BlockMirrorRotation.Revit
                         if (bb == null) return 0;
                         return (bb.Transform.OfPoint((bb.Min + bb.Max) / 2) - expected).DotProduct(r) * mm;
                     }
-                    var off = Off();
-                    if (Math.Abs(off) < 3)
+                    // марка двигается только вдоль своей линии (линия разреза — «вправо» разреза): поперёк — это сам разрез
+                    // (01.12.2026, мостом: лист 23 — Revit при отражении сдвигает концы линии вдоль неё на 2,8 м модели, значки а–д
+                    // на плане уходили на стену; лист 29 — марка 1-1 вдоль линии на 78,7 мм; поперёк двигать нельзя — разрез меняется)
+                    var line = section.RightDirection - view.ViewDirection * section.RightDirection.DotProduct(view.ViewDirection);
+                    if (line.GetLength() < 0.5)
                     {
-                        _report.Debug.Add(head + $"на отражённом прежнем месте (разница {off:0.#} мм листа) — не тронута");
+                        _report.Debug.Add(head + "линия разреза поперёк вида — не трогаю");
                         continue;
                     }
-                    KeepMark(view, state, viewer, section, head, off, Off);
+                    line = line.Normalize();
+                    double Along()
+                    {
+                        var bb = viewer.get_BoundingBox(view);
+                        if (bb == null) return 0;
+                        return (bb.Transform.OfPoint((bb.Min + bb.Max) / 2) - expected).DotProduct(line) * mm;
+                    }
+                    var along = Along();
+                    if (Math.Abs(along) < 3)
+                    {
+                        _report.Debug.Add(head + $"на отражённом прежнем месте вдоль линии (разница {along:0.#} мм листа, поперёк {Off():0.#}) — не тронута");
+                        continue;
+                    }
+                    KeepMark(view, state, viewer, section, head, along * line.DotProduct(r), Along, along * line.DotProduct(u));
                 }
             }
             catch (Autodesk.Revit.Exceptions.ApplicationException ex)
@@ -1190,7 +1206,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// серединой к середине рамки; Revit сдвинул вместе с ней рамку — рамка возвращается. Проверка: марка встала (до 2 мм
         /// листа), разрез не изменился; нет — откат и строка итога.
         /// </summary>
-        private void KeepMark(View view, ViewState state, Element viewer, ViewSection section, string head, double off, Func<double> measure)
+        private void KeepMark(View view, ViewState state, Element viewer, ViewSection section, string head, double off, Func<double> measure,
+                              double offUp = 0)
         {
             var mm = 304.8 / Math.Max(1, view.Scale);
             XYZ Center()
@@ -1201,7 +1218,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             var c = Center();
             if (c == null) return;
             // серединой — над серединой рамки разреза, только вдоль линии (по высоте — как есть)
-            var move = view.RightDirection * (-off / mm);
+            var move = view.RightDirection * (-off / mm) + view.UpDirection * (-offUp / mm);
             var target = c + move;
             var box = section.CropBox;
             var ends = Snapshot.SectionEndsOf(section);
