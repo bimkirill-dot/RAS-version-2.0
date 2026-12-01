@@ -78,6 +78,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             foreach (var v in snapshot.Views) Guard("якорь вида «" + v.Name + "»", () => OldAnchor(v));
             // виды, которые Revit развернул (смотрят с другой стороны), — обратно, до оформления
             Guard("виды, смотрящие с другой стороны", () => TurnViews(snapshot));
+            if (_turned.Count > 0) Guard("марки развёрнутых разрезов", () => TurnedMarks(snapshot));
             var onSheets = new HashSet<ElementId>(snapshot.Views.Select(v => v.Id));
             for (var i = 0; i < snapshot.Views.Count; i++)
             {
@@ -403,6 +404,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         private sealed class TurnInfo
         {
             public XYZ Center, Shift;
+            // начало вида до поворота: на сечении сверху вниз «прочее» Revit сдвигает вместе с началом вида (UnturnAll)
+            public XYZ Origin0;
             // сечение сверху вниз (взгляд вертикальный) — поворот в своей плоскости; иначе — разрез смотрит с прежней стороны
             public bool Flat;
         }
@@ -503,6 +506,35 @@ namespace RASv2.BlockMirrorRotation.Revit
                               $"{sheet.GetLength() * 304.8:0.#} мм листа");
         }
 
+        /// <summary>
+        /// Марки развёрнутых разрезов на других видах — на место сразу после поворотов, до оформления (01.12.2026, мостом в
+        /// Revit, лист 29: марка сечения 1-1 на разрезе «Фрагмент 16» после поворота — в 78,7 мм от места; плагин ставил её в
+        /// конце, а марка двигается только с самим сечением — уже расставленное оформление сечения уезжало вместе с началом
+        /// вида, вид на листе — на 157 мм туда и обратно, сечение — на 5 мм внутрь листа). Теперь сдвиг начала вида попадает в
+        /// Origin0 → UnturnAll.
+        /// </summary>
+        private void TurnedMarks(Snapshot snapshot)
+        {
+            var all = new Dictionary<string, ViewSection>();
+            foreach (var vs in new FilteredElementCollector(_doc).OfClass(typeof(ViewSection)).Cast<ViewSection>())
+                if (!vs.IsTemplate && !all.ContainsKey(vs.Name)) all[vs.Name] = vs;
+            var errors = new List<string>();
+            using (var t = new Transaction(_doc, "RAS: марки развёрнутых разрезов"))
+            {
+                var options = t.GetFailureHandlingOptions();
+                options.SetFailuresPreprocessor(new QuietWarnings(errors));
+                t.SetFailureHandlingOptions(options);
+                t.Start();
+                foreach (var state in snapshot.Views)
+                {
+                    if (state.Model == null || state.Anchor == null) continue;
+                    if (_doc.GetElement(state.Id) is View other && !(other is ViewPlan))
+                        MarksOn(other, state, all, section => _turned.ContainsKey(section.Id));
+                }
+                t.Commit();
+            }
+        }
+
         /// <summary>Значки видов (разрезы, сечения, выноски) по имени вида.</summary>
         private Dictionary<string, List<Element>> Viewers()
         {
@@ -601,7 +633,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
             var n = view.ViewDirection;
             var shift = flat ? XYZ.Zero : n * (view.Origin - origin).DotProduct(n);
-            _turned[view.Id] = new TurnInfo { Center = center, Shift = shift, Flat = flat };
+            _turned[view.Id] = new TurnInfo { Center = center, Shift = shift, Flat = flat, Origin0 = origin };
             _report.ViewsTurned++;
             _report.Debug.Add(head + before + (why.Count > 0 ? " | " + string.Join("; ", why) : "") + $" → вправо {P(view.RightDirection)}, вверх {P(view.UpDirection)}, взгляд {P(view.ViewDirection)} | {how}; " +
                               (flat ? "сечение — в своей плоскости" : $"плоскость вида переехала на {shift.GetLength() * 304.8:0} мм (глубина рамки " +
@@ -809,6 +841,32 @@ namespace RASv2.BlockMirrorRotation.Revit
             var u = view.UpDirection;
             var mm = 304.8 / Math.Max(1, view.Scale);
             double Len(XYZ d) => Math.Sqrt(Math.Pow(d.DotProduct(r), 2) + Math.Pow(d.DotProduct(u), 2)) * mm;
+            // сечение сверху вниз, как на листе: Revit отразил «прочее» вместе с моделью и при повороте вида сдвинул на сдвиг
+            // начала вида (проверено мостом в Revit 01.12.2026, лист 31: 34 линии из 34 — ровно 131,9 мм = сдвиг начала; по
+            // габаритам угадывать нельзя — у линий обрыва листа 29 габарит в 425 мм от места). Обратно: сдвиг назад и
+            // отражение поперёк высоты через якорь — все сразу, одной операцией
+            if (_turn.Flat && _sheet && _turn.Origin0 != null)
+            {
+                var all = state.Others.Select(o => o.Id).Where(id => _doc.GetElement(id) != null).ToList();
+                if (all.Count == 0) return;
+                var back = _turn.Origin0 - view.Origin;
+                var plane = Plane.CreateByNormalAndOrigin(u, Map(state.Anchor));
+                if (back.GetLength() > Eps) ElementTransformUtils.MoveElements(_doc, all, back);
+                ElementTransformUtils.MirrorElements(_doc, all, plane, false);
+                _doc.Regenerate();
+                var fit = 0;
+                foreach (var o in state.Others)
+                {
+                    var e = _doc.GetElement(o.Id);
+                    var box = e == null ? null : Snapshot.BoxOf(e, view);
+                    var was = o.Box != null ? (o.Box[0] + o.Box[1]) / 2 : o.Center;
+                    if (box != null && was != null && Len(Keep(view, state, was) - (box[0] + box[1]) / 2) <= 2) fit++;
+                }
+                _report.OthersTurned += all.Count;
+                _report.Debug.Add($"развёрнутый вид | {view.Name} | прочее {all.Count} — сдвиг начала вида назад ({Len(back):0.#} мм листа) и " +
+                                  $"отражение поперёк высоты; по габаритам на месте {fit}");
+                return;
+            }
             var ids = new List<ElementId>();
             var now = new List<XYZ>();
             var want = new List<XYZ>();
@@ -977,7 +1035,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Марки разрезов на разрезе или фасаде — где нарисована марка и где рамка её разреза, вдоль «вправо» и «вверх» вида,
         /// мм листа (25.11.2026, лист 14 Фм-1: марка 1-1 на разрезе стены уехала вправо — понять, отчего, до правки).
         /// </summary>
-        private void MarksOn(View view, ViewState state, Dictionary<string, ViewSection> all)
+        private void MarksOn(View view, ViewState state, Dictionary<string, ViewSection> all, Func<ViewSection, bool> only = null)
         {
             try
             {
@@ -1007,6 +1065,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                         _report.Debug.Add(head + $"марка {mark}; вид с таким именем не найден");
                         continue;
                     }
+                    if (only != null && !only(section)) continue;
                     var c = section.CropBox;
                     _report.Debug.Add(head + $"тип вида {section.ViewType}, взгляд {P(section.ViewDirection)}, вправо {P(section.RightDirection)}, " +
                                       $"обрезка {section.CropBoxActive}; марка {mark}; рамка разреза {Range(Corners(c.Transform, c.Min, c.Max))} мм листа " +
@@ -1437,10 +1496,14 @@ namespace RASv2.BlockMirrorRotation.Revit
             var lo = box.MinimumPoint;
             var hi = box.MaximumPoint;
             if (hi.X - lo.X > x1 - x0 || hi.Y - lo.Y > y1 - y0) return;
-            if (hi.X > x1) dx = x1 - hi.X;
-            else if (lo.X < x0) dx = x0 - lo.X;
-            if (hi.Y > y1) dy = y1 - hi.Y;
-            else if (lo.Y < y0) dy = y0 - lo.Y;
+            // двигать — только вид, вылезший за саму рамку больше чем на 2 мм (тогда — внутрь, на 5 мм от рамки); у рамки, как
+            // стоял до отражения, — на месте (01.12.2026, мостом в Revit, лист 29: сечение 1-1 за рамкой на 0,3 мм, как и до
+            // отражения, уезжало на 5,3 мм влево)
+            var out_ = 2 / 304.8;
+            if (hi.X > frame.Max.X + out_) dx = x1 - hi.X;
+            else if (lo.X < frame.Min.X - out_) dx = x0 - lo.X;
+            if (hi.Y > frame.Max.Y + out_) dy = y1 - hi.Y;
+            else if (lo.Y < frame.Min.Y - out_) dy = y0 - lo.Y;
             if (Math.Abs(dx) < 0.1 / 304.8 && Math.Abs(dy) < 0.1 / 304.8) return;
             vp.SetBoxCenter(vp.GetBoxCenter() + new XYZ(dx, dy, 0));
             _report.ViewportsInside++;
@@ -1482,6 +1545,19 @@ namespace RASv2.BlockMirrorRotation.Revit
                 : null;
             var ways = new List<Tuple<string, Func<Curve>>>
             {
+                // поворот значка сечения уносит сохранённые 2D-концы вместе с видом — они уже не на оси, и Revit их не отдаёт,
+                // хотя концы числятся 2D; переключить концы на 3D и обратно на 2D — Revit строит их заново по оси (проверено
+                // мостом в Revit 01.12.2026, сечение 1-1 листа 31: 6 из 6 осей)
+                Tuple.Create("концы 3D и снова 2D", (Func<Curve>)(() =>
+                {
+                    datum.SetDatumExtentType(DatumEnds.End0, view, DatumExtentType.Model);
+                    datum.SetDatumExtentType(DatumEnds.End1, view, DatumExtentType.Model);
+                    _doc.Regenerate();
+                    datum.SetDatumExtentType(DatumEnds.End0, view, DatumExtentType.ViewSpecific);
+                    datum.SetDatumExtentType(DatumEnds.End1, view, DatumExtentType.ViewSpecific);
+                    _doc.Regenerate();
+                    return datum.GetCurvesInView(DatumExtentType.ViewSpecific, view).FirstOrDefault();
+                })),
                 // своих концов на виде у оси нет — завести их, как «Распространить границы» Revit: с параллельного вида, где у
                 // оси они есть (прогон 16:35, лист 31: ни одну линию Revit не принял — «original one» на виде нет)
                 Tuple.Create("границы с параллельного вида", (Func<Curve>)(() => Propagated(view, datum))),
