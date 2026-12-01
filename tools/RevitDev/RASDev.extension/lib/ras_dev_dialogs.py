@@ -24,7 +24,10 @@ def _log(msg):
 def _is_reminder(did, text):
     d = (did or u'').lower()
     t = (text or u'').lower()
-    if 'remind' in d:
+    # 01.12.2026: окно напоминания Revit 2026 — TaskDialog_Project_Not_Saved_Recently («Давно не выполнялось сохранение»)
+    if 'remind' in d or 'not_saved_recently' in d:
+        return True
+    if u'давно не выполнялось сохранение' in t:
         return True
     return (u'напомин' in t or 'remind' in t) and (u'сохран' in t or 'save' in t)
 
@@ -35,9 +38,10 @@ def _on_dialog(sender, e):
         text = e.Message if isinstance(e, TaskDialogShowingEventArgs) else u''
         _log(u'окно Revit: {0} | {1}'.format(did, (text or u'')[:200].replace(u'\n', u' ')))
         if _is_reminder(did, text):
-            # команды окна напоминания: 1001 — сохранить, 1002 — не сохранять
-            e.OverrideResult(1002)
-            _log(u'  напоминание о сохранении — «Не сохранять»')
+            # окно напоминания Revit 2026: «Сохранение проекта», «Сохранить и задать интервалы», «Не сохранять и задать
+            # интервалы», «Отмена» — «Отмена» (2) = не сохранять сейчас (01.12.2026: 1002 было бы «Сохранить и задать интервалы»)
+            e.OverrideResult(2)
+            _log(u'  напоминание о сохранении — «Отмена» (не сохранять)')
     except Exception as ex:
         _log(u'окно Revit — не обработано: {0}'.format(ex))
 
