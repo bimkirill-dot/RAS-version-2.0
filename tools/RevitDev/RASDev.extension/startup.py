@@ -233,3 +233,12 @@ try:
     _start()
 except:
     log(u'мост не запущен: ' + traceback.format_exc())
+
+# напоминание Revit о сохранении — «Не сохранять» (lib\ras_dev_dialogs.py)
+try:
+    from pyrevit import HOST_APP
+    _dialogs = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib', 'ras_dev_dialogs.py')
+    with io.open(_dialogs, encoding='utf-8') as _f:
+        exec(compile(_f.read(), _dialogs, 'exec'), {'__name__': '__ras_dev__', 'uiapp': HOST_APP.uiapp})
+except:
+    log(u'напоминания о сохранении — не подключено: ' + traceback.format_exc())
