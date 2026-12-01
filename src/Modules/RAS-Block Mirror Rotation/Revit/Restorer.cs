@@ -531,6 +531,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             var flat = Math.Abs(view.ViewDirection.Z) > 0.5;
             var origin = view.Origin;
             var far = view.get_Parameter(BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR)?.AsInteger();
+            var datumsBefore = DatumsWithLine(view).Count;
             // значок вида: настоящий — обычно с номером на единицу меньше вида; иначе первый с тем же именем
             Element viewer = null;
             if (viewers.TryGetValue(view.Name, out var list))
@@ -582,6 +583,129 @@ namespace RASv2.BlockMirrorRotation.Revit
             _report.Debug.Add(head + before + $" → вправо {P(view.RightDirection)}, вверх {P(view.UpDirection)}, взгляд {P(view.ViewDirection)} | {how}; " +
                               (flat ? "сечение — в своей плоскости" : $"плоскость вида переехала на {shift.GetLength() * 304.8:0} мм (глубина рамки " +
                                                                        $"{Math.Abs(size.Z) * 304.8:0} мм, дальняя подрезка {(far == 0 ? "выключена" : "включена")})"));
+            KeepDatums(view, state, viewer, center, size, how, datumsBefore);
+        }
+
+        /// <summary>
+        /// Оси вида после поворота (01.12.2026, лист 31, сечение 1-1: после поворота значка у всех 6 осей не стало своей линии на
+        /// виде — Revit рисует их длиной оси в модели, кружки за листом, концы не ставятся ни линией, ни «Распространить
+        /// границы»; на листе 29 такого не было). Линии пропали — 1) нарисовать вид (выгрузка картинки: Revit строит вид, руками
+        /// после этого концы двигаются); 2) не помогло, а вид повёрнут значком — повернуть значок обратно и развернуть рамкой вида.
+        /// В разбор — сколько осей с линией до поворота, после и после каждой попытки.
+        /// </summary>
+        private void KeepDatums(ViewSection view, ViewState state, Element viewer, XYZ center, XYZ size, string how, int before)
+        {
+            var head = $"оси после разворота | {view.Name} | ";
+            if (before == 0)
+            {
+                _report.Debug.Add(head + "осей с линией вида не было и до разворота");
+                return;
+            }
+            var after = DatumsWithLine(view).Count;
+            var steps = new List<string> { $"до разворота {before}, после {after}" };
+            if (after < before)
+            {
+                Draw(view, steps);
+                after = DatumsWithLine(view).Count;
+                steps.Add($"после рисования вида {after}");
+            }
+            if (after < before && viewer != null && how == "значок повёрнут")
+            {
+                var errors = new List<string>();
+                var why = new List<string>();
+                string other = null;
+                using (var t = new Transaction(_doc, "RAS: развернуть вид «" + view.Name + "» рамкой"))
+                {
+                    var options = t.GetFailureHandlingOptions();
+                    options.SetFailuresPreprocessor(new QuietWarnings(errors));
+                    t.SetFailureHandlingOptions(options);
+                    t.Start();
+                    try
+                    {
+                        var pinned = viewer.Pinned;
+                        if (pinned) viewer.Pinned = false;
+                        ElementTransformUtils.RotateElement(_doc, viewer.Id, Line.CreateBound(center, center + XYZ.BasisZ), Math.PI);
+                        if (pinned && _doc.GetElement(viewer.Id) is Element again) again.Pinned = true;
+                        _doc.Regenerate();
+                        other = TryTurn(view, state, center, size, why, "рамка повёрнута", () =>
+                        {
+                            var b = view.CropBox;
+                            b.Transform = Transform.CreateRotationAtPoint(XYZ.BasisZ, Math.PI, center).Multiply(b.Transform);
+                            view.CropBox = b;
+                        });
+                        if (other == null)
+                        {
+                            t.RollBack();
+                            steps.Add("рамкой не развернуть: " + string.Join("; ", why));
+                        }
+                        else if (t.Commit() != TransactionStatus.Committed)
+                            steps.Add("рамкой — Revit не принял: " + string.Join("; ", errors.Distinct().Take(2)));
+                        else
+                        {
+                            after = DatumsWithLine(view).Count;
+                            steps.Add($"развёрнут рамкой вместо значка — осей с линией {after}");
+                            if (after < before)
+                            {
+                                Draw(view, steps);
+                                after = DatumsWithLine(view).Count;
+                                steps.Add($"после рисования вида {after}");
+                            }
+                        }
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                    {
+                        if (t.HasStarted() && !t.HasEnded()) t.RollBack();
+                        steps.Add("рамкой — " + Line1(ex));
+                    }
+                }
+            }
+            _report.Debug.Add(head + string.Join("; ", steps));
+        }
+
+        /// <summary>Оси на виде, у которых есть своя линия вида.</summary>
+        private List<ElementId> DatumsWithLine(View view)
+        {
+            var ids = new List<ElementId>();
+            foreach (var g in new FilteredElementCollector(_doc, view.Id).OfClass(typeof(Grid)).Cast<DatumPlane>())
+            {
+                try
+                {
+                    var c = g.GetCurvesInView(DatumExtentType.ViewSpecific, view).FirstOrDefault();
+                    if (c != null && c.IsBound) ids.Add(g.Id);
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // ось на виде не читается — без линии
+                }
+            }
+            return ids;
+        }
+
+        /// <summary>Нарисовать вид — выгрузить его маленькой картинкой во временную папку (Revit строит графику вида).</summary>
+        private void Draw(View view, List<string> steps)
+        {
+            var temp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "RAS_v_2.0 разворот " + RevitCompat.Value(view.Id));
+            try
+            {
+                System.IO.Directory.CreateDirectory(temp);
+                var options = new ImageExportOptions
+                {
+                    ExportRange = ExportRange.SetOfViews, FilePath = System.IO.Path.Combine(temp, "вид"), ZoomType = ZoomFitType.FitToPage,
+                    PixelSize = 256, ImageResolution = ImageResolution.DPI_72, HLRandWFViewsFileType = ImageFileType.PNG,
+                    ShadowViewsFileType = ImageFileType.PNG,
+                };
+                options.SetViewsAndSheets(new List<ElementId> { view.Id });
+                _doc.ExportImage(options);
+            }
+            catch (Exception ex)
+            {
+                steps.Add("нарисовать не вышло — " + Line1(ex));
+            }
+            finally
+            {
+                try { if (System.IO.Directory.Exists(temp)) System.IO.Directory.Delete(temp, true); }
+                catch (Exception) { /* временная папка занята — не мешает */ }
+            }
         }
 
         private void NotTurned(View view, string head, List<string> why)
