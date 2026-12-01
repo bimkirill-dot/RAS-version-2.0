@@ -479,6 +479,10 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (!(_doc.GetElement(state.Id) is View view)) return;
             var up = view.UpDirection;
             double lo = double.MaxValue, hi = double.MinValue;
+            // основа стержней с марками (стена): середина — по ней. Середина самих стержней — не середина стены (разный защитный
+            // слой): линии детализации внутри стены вставали на 7 мм в сторону (проверено мостом 01.12.2026, лист 30: размер
+            // «40 / 220 / 40» до стен и линий стал «47 / 220 / 33»)
+            var hosts = new Dictionary<ElementId, int>();
             foreach (var t in state.Tags)
             {
                 if (!(_doc.GetElement(t.Id) is IndependentTag tag)) continue;
@@ -487,13 +491,32 @@ namespace RASv2.BlockMirrorRotation.Revit
                 catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
                 foreach (var id in ids)
                 {
-                    var box = _doc.GetElement(id) is Element e ? Snapshot.BoxOf(e, view) : null;
+                    var e = _doc.GetElement(id);
+                    var box = e == null ? null : Snapshot.BoxOf(e, view);
                     if (box == null) continue;
                     lo = Math.Min(lo, Math.Min(box[0].DotProduct(up), box[1].DotProduct(up)));
                     hi = Math.Max(hi, Math.Max(box[0].DotProduct(up), box[1].DotProduct(up)));
+                    if (e is Autodesk.Revit.DB.Structure.Rebar rebar)
+                    {
+                        var h = rebar.GetHostId();
+                        hosts[h] = hosts.TryGetValue(h, out var c) ? c + 1 : 1;
+                    }
                 }
             }
             if (lo > hi) return;
+            var by = "середине элементов с марками";
+            if (hosts.Count > 0)
+            {
+                var host = _doc.GetElement(hosts.OrderByDescending(kv => kv.Value).First().Key);
+                var hb = host == null ? null : Snapshot.BoxOf(host, view);
+                // габарит основы на виде — поперёк стены (вдоль «вверх» вида); стена длиннее вида — по габариту всё равно поперёк
+                if (hb != null && Math.Abs((hb[1] - hb[0]).DotProduct(up)) < (hi - lo) * 3 + 1)
+                {
+                    lo = Math.Min(hb[0].DotProduct(up), hb[1].DotProduct(up));
+                    hi = Math.Max(hb[0].DotProduct(up), hb[1].DotProduct(up));
+                    by = "середине основы стержней с марками (" + host.Category?.Name + ")";
+                }
+            }
             // по высоте вида: середина марок сейчас (отражённая) от отражённого якоря; до отражения — с другим знаком
             var delta = (lo + hi) / 2 - MapModel(state.Anchor).DotProduct(up);
             var d = state.Up * -delta;
@@ -504,7 +527,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             state.Anchor = state.Anchor + d;
             if (state.AnchorOnSheet != null) state.AnchorOnSheet = state.AnchorOnSheet + sheet;
             state.AnchorWhat = "середина элементов с марками";
-            _report.Debug.Add($"якорь | {state.Name} | сечение как на листе — по середине элементов с марками: сдвиг {Math.Abs(delta) * 304.8:0} мм модели, " +
+            _report.Debug.Add($"якорь | {state.Name} | сечение как на листе — по {by}: сдвиг {Math.Abs(delta) * 304.8:0} мм модели, " +
                               $"{sheet.GetLength() * 304.8:0.#} мм листа");
         }
 
@@ -2287,6 +2310,17 @@ namespace RASv2.BlockMirrorRotation.Revit
             var line = Line.CreateBound(origin - direction, origin + direction);
             var type = _doc.GetElement(s.TypeId) as DimensionType;
             var created = Create(view, line, refs, type);
+            if (created != null && created.References.Size < refs.Size)
+            {
+                // Revit не взял ссылки осей и уровней — линиями на виде (DatumLine), и ещё раз
+                var again = Datums(view, refs, created, out var renewedDatums);
+                if (renewedDatums > 0)
+                {
+                    _doc.Delete(created.Id);
+                    created = Create(view, line, again, type);
+                    refs = again;
+                }
+            }
             if (created != null && Zeros(created) > Zeros(s.Values))
             {
                 // нули — убрать ссылки, совпавшие с предыдущей (ссылки нового размера идут по порядку вдоль линии)
@@ -3161,7 +3195,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     {
                         // Revit не взял ссылку (25.11.2026, лист 14: 64 → 63, без «200» у оси) — ссылки осей, уровней и опорных
                         // плоскостей, которых нет в новом размере, — заново с самих элементов, и ещё раз
-                        var again = Datums(refs, created, out var renewed);
+                        var again = Datums(view, refs, created, out var renewed);
                         if (renewed > 0)
                         {
                             _doc.Delete(created.Id);
@@ -3477,7 +3511,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Те же ссылки, но не взятые Revit в новый размер ссылки осей, уровней и опорных плоскостей — заново с самих элементов
         /// (ось — Reference(ось), уровень и опорная плоскость — их плоскость); renewed — сколько заменено.
         /// </summary>
-        private ReferenceArray Datums(ReferenceArray refs, Dimension created, out int renewed)
+        private ReferenceArray Datums(View view, ReferenceArray refs, Dimension created, out int renewed)
         {
             renewed = 0;
             var kept = new HashSet<string>();
@@ -3489,8 +3523,12 @@ namespace RASv2.BlockMirrorRotation.Revit
                 {
                     var e = _doc.GetElement(r.ElementId);
                     Reference fresh = null;
-                    if (e is Grid grid) fresh = new Reference(grid);
-                    else if (e is Level level) fresh = level.GetPlaneReference();
+                    // ось и уровень — линией на этом виде: Revit берёт в новый размер только её (проверено мостом 01.12.2026,
+                    // лист 20: ссылки размера на оси, Reference(ось) и линия оси в модели — «Invalid number of references», три оси
+                    // терялись, и размер «42 / 108» не перестраивался)
+                    if (e is Grid || e is Level) fresh = DatumLine(view, e);
+                    if (fresh == null && e is Grid grid) fresh = new Reference(grid);
+                    else if (fresh == null && e is Level level) fresh = level.GetPlaneReference();
                     else if (e is ReferencePlane plane) fresh = plane.GetReference();
                     if (fresh != null)
                     {
@@ -3502,6 +3540,24 @@ namespace RASv2.BlockMirrorRotation.Revit
                 result.Append(r);
             }
             return result;
+        }
+
+        /// <summary>Ссылка на ось или уровень — их линией на виде (геометрия на виде с ссылками); нет — null.</summary>
+        private static Reference DatumLine(View view, Element e)
+        {
+            try
+            {
+                var options = new Options { View = view, ComputeReferences = true, IncludeNonVisibleObjects = true };
+                var g = e.get_Geometry(options);
+                if (g == null) return null;
+                foreach (var o in g)
+                    if (o is Line l && l.Reference != null) return l.Reference;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                // геометрии на виде нет — как прежде
+            }
+            return null;
         }
 
         // код ссылки на стержень — последние семь цифр стабильной записи
