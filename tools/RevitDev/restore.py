@@ -77,8 +77,9 @@ PlanTransform = T('Logic.PlanTransform')
 PointPair = T('Logic.PointPair')
 
 filt = (args.get('sheets') or u'').strip()
-if not filt:
-    raise Exception('укажите sheets — отбор листов')
+numbers = args.get('numbers')
+if not filt and not numbers:
+    raise Exception('укажите sheets — отбор листов, или numbers — номера листов')
 binpath = args.get('bin')
 if not binpath:
     bins = sorted(glob.glob(os.path.join(DATA, u'Запомнено', '*.bin')), key=os.path.getmtime)
@@ -87,6 +88,10 @@ saved = M(SnapshotFile, 'Load', None, binpath)
 snapshot = F(saved, 'Snapshot')
 
 sheets = M(SheetShots, 'Sheets', None, doc, filt)
+if numbers:
+    wanted = set(u'{0}'.format(n) for n in numbers)
+    sheets = [s for s in sheets if s.SheetNumber in wanted]
+    filt = u'номера ' + u', '.join(sorted(wanted, key=lambda x: (len(x), x)))
 only = set()
 sheetIds = ListOf(clr.GetClrType(ElementId))
 for s in sheets:
