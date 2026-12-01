@@ -1,0 +1,175 @@
+# -*- coding: utf-8 -*-
+# «Только вернуть оформление» из свежей сборки модуля (out\Releases\2026, dev.txt) — без перезапуска Revit и без окон.
+# Выполняется в Revit через /exec (startup.py): doc — открытая отражённая модель, args:
+#   sheets — отбор листов, как в окне «Отразить блок» (номер или часть имени), обязательно;
+#   bin    — файл запомненного (по умолчанию — самый свежий в «Запомнено»);
+#   keep   — true: оставить результат в модели (одно Ctrl+Z); по умолчанию — откатить после снимков (модель как была);
+#   shots  — false: без снимков листов.
+# Пишет в %LocalAppData%\RAS_v_2.0\RAS-Block Mirror Rotation\Dev\<время>: журнал.txt, разбор.txt, после\*.png.
+from __future__ import print_function
+import os
+import io
+import glob
+import datetime
+
+import clr
+from System import AppDomain, ResolveEventHandler, Activator, Array, Object, Type, Int32
+from System.IO import File
+from System.Reflection import Assembly, BindingFlags
+from Autodesk.Revit.DB import FilteredElementCollector, ViewSheet, Viewport, TransactionGroup, ElementId
+
+ALL = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static
+ROOT = r'D:\Code\RAS_v_2.0\out\Releases\2026'
+DATA = os.path.join(os.environ['LOCALAPPDATA'], 'RAS_v_2.0', 'RAS-Block Mirror Rotation')
+
+
+def _resolve(sender, e):
+    name = e.Name.split(',')[0]
+    for a in AppDomain.CurrentDomain.GetAssemblies():
+        if a.GetName().Name == name and not a.IsDynamic:
+            return a
+    return None
+
+
+if AppDomain.CurrentDomain.GetData('ras-dev-resolve') is None:
+    AppDomain.CurrentDomain.AssemblyResolve += ResolveEventHandler(_resolve)
+    AppDomain.CurrentDomain.SetData('ras-dev-resolve', 'yes')
+
+build = io.open(os.path.join(ROOT, 'dev.txt'), encoding='utf-8-sig').read().strip()
+folder = os.path.join(ROOT, build)
+dll = os.path.join(folder, 'RASv2.BlockMirrorRotation.dll')
+pdb = os.path.join(folder, 'RASv2.BlockMirrorRotation.pdb')
+asm = Assembly.Load(File.ReadAllBytes(dll), File.ReadAllBytes(pdb) if os.path.isfile(pdb) else None)
+
+
+def T(name):
+    return asm.GetType('RASv2.BlockMirrorRotation.' + name, True)
+
+
+def F(obj, name):
+    t = obj.GetType()
+    f = t.GetField(name, ALL)
+    if f is not None:
+        return f.GetValue(obj)
+    return t.GetProperty(name, ALL).GetValue(obj, None)
+
+
+def M(t, name, obj, *a):
+    ms = [m for m in t.GetMethods(ALL) if m.Name == name and len(m.GetParameters()) == len(a)]
+    if not ms:
+        raise Exception('нет метода {0}.{1}/{2}'.format(t.Name, name, len(a)))
+    return ms[0].Invoke(obj, Array[Object](list(a)))
+
+
+def ListOf(t):
+    return Activator.CreateInstance(Type.GetType('System.Collections.Generic.List`1').MakeGenericType(Array[Type]([t])))
+
+
+def Add(lst, item):
+    lst.GetType().GetMethod('Add').Invoke(lst, Array[Object]([item]))
+
+
+SnapshotFile = T('Revit.SnapshotFile')
+Snapshot = T('Revit.Snapshot')
+Restorer = T('Revit.Restorer')
+SheetShots = T('Revit.SheetShots')
+PlanTransform = T('Logic.PlanTransform')
+PointPair = T('Logic.PointPair')
+
+filt = (args.get('sheets') or u'').strip()
+if not filt:
+    raise Exception('укажите sheets — отбор листов')
+binpath = args.get('bin')
+if not binpath:
+    bins = sorted(glob.glob(os.path.join(DATA, u'Запомнено', '*.bin')), key=os.path.getmtime)
+    binpath = bins[-1]
+saved = M(SnapshotFile, 'Load', None, binpath)
+snapshot = F(saved, 'Snapshot')
+
+sheets = M(SheetShots, 'Sheets', None, doc, filt)
+only = set()
+sheetIds = ListOf(clr.GetClrType(ElementId))
+for s in sheets:
+    Add(sheetIds, s.Id)
+    for v in s.GetAllPlacedViews():
+        only.add(v.Value)
+views = F(snapshot, 'Views')
+vsType = views.GetType().GetGenericArguments()[0]
+chosen = ListOf(vsType)
+for v in views:
+    if F(v, 'Id').Value in only:
+        Add(chosen, v)
+if chosen.Count == 0:
+    raise Exception(u'на листах «{0}» нет запомненных видов'.format(filt))
+sub = M(Snapshot, 'With', snapshot, chosen)
+
+# модель — как сразу после отражения? размеры и отметки этих видов, которых нет, — оформление уже возвращали
+gone = 0
+total = 0
+for v in chosen:
+    for d in list(F(v, 'Dimensions')) + list(F(v, 'Spots')):
+        total += 1
+        if doc.GetElement(F(d, 'Id')) is None:
+            gone += 1
+
+points = F(snapshot, 'ModelPoints')
+now = M(Snapshot, 'ModelPointsOf', None, doc, points.Keys)
+pairs = ListOf(PointPair)
+for key in list(now.Keys):
+    was = points[key]
+    got = now[key]
+    Add(pairs, Activator.CreateInstance(PointPair, Array[Object]([was.X, was.Y, got.X, got.Y])))
+transform = M(PlanTransform, 'Fit', None, pairs)
+if transform is None:
+    raise Exception('не понять отражение — мало точек')
+
+stamp = datetime.datetime.now().strftime('%Y-%m-%d %H-%M-%S')
+out = os.path.join(DATA, 'Dev', stamp)
+os.makedirs(out)
+restorer = Activator.CreateInstance(Restorer, ALL, None, Array[Object]([doc, transform]), None)
+group = TransactionGroup(doc, 'RAS dev: оформление')
+group.Start()
+report = None
+shots = None
+try:
+    report = M(Restorer, 'Run', restorer, sub, False, None)
+    if args.get('shots', True):
+        errors = ListOf(clr.GetClrType(str))
+        n = M(SheetShots, 'Export', None, doc, sheetIds, os.path.join(out, u'после'), None, errors)
+        shots = u'{0} из {1}'.format(n, sheetIds.Count) + (u'; ' + u'; '.join(list(errors)) if errors.Count else u'')
+finally:
+    if args.get('keep'):
+        group.Assimilate()
+    else:
+        group.RollBack()
+
+sheetOf = {}
+for vp in FilteredElementCollector(doc).OfClass(Viewport):
+    sh = doc.GetElement(vp.SheetId)
+    if sh is not None:
+        sheetOf[vp.ViewId.Value] = u'{0} · {1}'.format(sh.SheetNumber, sh.Name)
+counts = {}
+for f in report.GetType().GetFields(ALL):
+    if f.FieldType == clr.GetClrType(Int32):
+        counts[f.Name] = f.GetValue(report)
+rows = []
+for r in F(report, 'Rows'):
+    vid = F(r, 'ViewId')
+    rows.append(u'{0} | {1} | {2} | {3}'.format(sheetOf.get(vid.Value, u'—') if vid is not None else u'—', F(r, 'View'), F(r, 'Element'), F(r, 'Problem')))
+notes = [u'  · ' + n for n in F(report, 'Notes')]
+before = os.path.join(F(saved, 'ShotsDir') or u'', u'до')
+with io.open(os.path.join(out, u'журнал.txt'), 'w', encoding='utf-8') as f:
+    f.write(u'сборка {0}; запомнено {1}; листы «{2}»: видов {3}; уже возвращали (нет размеров и отметок) {4} из {5}; {6}\n'.format(
+        build, binpath, filt, chosen.Count, gone, total, u'оставлено в модели' if args.get('keep') else u'откачено'))
+    f.write(u'снимки после: {0}; до — {1}\n'.format(shots, before))
+    f.write(u'; '.join(u'{0} {1}'.format(k, counts[k]) for k in sorted(counts)) + u'\n')
+    for n in notes:
+        f.write(n + u'\n')
+    for r in rows:
+        f.write(r + u'\n')
+with io.open(os.path.join(out, u'разбор.txt'), 'w', encoding='utf-8') as f:
+    for line in F(report, 'Debug'):
+        f.write(line + u'\n')
+result = {'build': build, 'out': out, 'before': before, 'views': chosen.Count, 'gone': gone, 'total': total,
+          'rows': len(rows), 'shots': shots, 'kept': bool(args.get('keep'))}
+print(u'готово: {0}'.format(out))
