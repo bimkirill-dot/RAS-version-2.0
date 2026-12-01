@@ -1299,6 +1299,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 return;
             }
             var current = datum.GetCurvesInView(DatumExtentType.ViewSpecific, view).FirstOrDefault();
+            var fromModel = false;
             // после поворота вида (TurnViews) Revit может отдать ось только границей модели (01.12.2026, сечение 1-1 листа 31: оси
             // молча не ставились — ушли за верх листа без кружков); тогда — она, концы ставятся на виде как обычно
             if (current == null || !current.IsBound)
@@ -1315,7 +1316,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                 {
                     // не переводится в 2D — по линии модели
                 }
-                if (current == null || !current.IsBound) current = datum.GetCurvesInView(DatumExtentType.Model, view).FirstOrDefault();
+                if (current == null || !current.IsBound)
+                {
+                    current = datum.GetCurvesInView(DatumExtentType.Model, view).FirstOrDefault();
+                    fromModel = true;
+                }
                 _report.Debug.Add($"ось | {view.Name} | «{d.Name}» | линии вида нет — " + (current != null && current.IsBound ? "по линии модели" : "и линии модели нет"));
             }
             if (current == null || !current.IsBound)
@@ -1328,6 +1333,15 @@ namespace RASv2.BlockMirrorRotation.Revit
             // концы — как на листе: кружок остаётся с той же стороны листа (разработчик, 13.11.2026: «везде как на листе»)
             var a = Keep(view, state, d.End0);
             var b = Keep(view, state, d.End1);
+            // линия модели — на высоте оси в модели, а линия вида должна лежать там же, где лежала до отражения (в плоскости
+            // вида): иначе Revit отвергает её — «The curve is unbound or not coincident with the original one of the datum plane»
+            // (01.12.2026, прогон 16:05, сечение 1-1 листа 31, все 6 осей)
+            if (fromModel)
+            {
+                var n = view.ViewDirection;
+                q0 = q0 - n * (q0 - a).DotProduct(n);
+                q1 = q1 - n * (q1 - a).DotProduct(n);
+            }
             // какой новый конец — бывший конец 0: тот, что ближе к его точке на листе
             var swap = a.DistanceTo(q1) + b.DistanceTo(q0) < a.DistanceTo(q0) + b.DistanceTo(q1);
             var t0 = swap ? b : a;
