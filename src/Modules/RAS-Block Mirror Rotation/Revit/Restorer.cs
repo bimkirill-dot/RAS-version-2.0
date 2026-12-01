@@ -27,6 +27,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         // что Revit сделал сам при отражении: удалил, оставил с предупреждением (на видах листов), не на видах листов
         public int RevitDeleted, RevitKept, RevitElsewhere;
         public int TagsMoved, Labels, Sections, SectionMarks, ViewportsInside, DimensionsBoth;
+        // виды, развёрнутые обратно (смотрели с другой стороны), и «прочее» на них, отражённое обратно (01.12.2026)
+        public int ViewsTurned, OthersTurned;
         // проверка листа (26.11.2026): налезаний, которых не было до отражения, — отодвинуто и осталось
         public int ClashesMoved, ClashesLeft, AnnotationFamilies;
         public List<ReportRow> Rows = new List<ReportRow>();
@@ -72,6 +74,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         {
             _report.Notes.AddRange(snapshot.Skipped.Take(200));
             foreach (var v in snapshot.Views) Guard("якорь вида «" + v.Name + "»", () => OldAnchor(v));
+            // виды, которые Revit развернул (смотрят с другой стороны), — обратно, до оформления
+            Guard("виды, смотрящие с другой стороны", () => TurnViews(snapshot));
             var onSheets = new HashSet<ElementId>(snapshot.Views.Select(v => v.Id));
             for (var i = 0; i < snapshot.Views.Count; i++)
             {
@@ -81,6 +85,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 try
                 {
                     progress?.Invoke(i);
+                    _turn = TurnOf(state.Id);
+                    _shift = _turn?.Shift;
                     Dependent(state, onSheets);
                     RestoreView(state);
                 }
@@ -89,6 +95,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _report.ViewsFailed++;
                     _report.Add(null, null, state.Name, "восстановление вида прервано — " + Line1(ex));
                     _report.Debug.Add($"вид | {state.Name} | прерван вне операции вида — {ex.GetType().Name}: {Line1(ex)}");
+                }
+                finally
+                {
+                    _turn = null;
+                    _shift = null;
                 }
             }
             Guard("линии разрезов на планах", () => Sections(snapshot));
@@ -148,7 +159,18 @@ namespace RASv2.BlockMirrorRotation.Revit
             v.AnchorWhat = Snapshot.GridMiddleWhat;
         }
 
+        /// <summary>
+        /// Отражённая точка оформления. На развёрнутом обратно разрезе (TurnViews) плоскость вида переехала на глубину вида —
+        /// точка оформления сдвигается за ней вдоль взгляда (на листе — там же).
+        /// </summary>
         private XYZ Map(XYZ p)
+        {
+            var m = MapModel(p);
+            return m == null || _shift == null ? m : m + _shift;
+        }
+
+        /// <summary>Отражённая точка модели (без сдвига плоскости вида): отметки ставятся на грань элемента.</summary>
+        private XYZ MapModel(XYZ p)
         {
             if (p == null) return null;
             _map.Apply(p.X, p.Y, out var x, out var y);
@@ -242,6 +264,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _tagHead.Clear();
                     _rowsCleared.Clear();
                     var pinned = Unpin(state);
+                    // развёрнутый обратно вид: линии, области, узлы, стоящие зеркально, — обратно
+                    if (_turn != null)
+                        foreach (var other in state.Others) One(view, other.Id, null, () => Unturn(view, other));
                     foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, state, d));
                     var heads = TagHeads(view, state);
                     foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(tag, heads));
@@ -364,6 +389,225 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
         }
 
+        // ── вид, который Revit развернул ──
+
+        /// <summary>Вид, развёрнутый обратно: середина рамки (ось разворота), сдвиг плоскости вида вдоль взгляда, как развёрнут.</summary>
+        private sealed class TurnInfo
+        {
+            public XYZ Center, Shift;
+            // сечение сверху вниз (взгляд вертикальный) — поворот в своей плоскости; иначе — разрез смотрит с прежней стороны
+            public bool Flat;
+        }
+
+        private readonly Dictionary<ElementId, TurnInfo> _turned = new Dictionary<ElementId, TurnInfo>();
+
+        // вид, оформление которого восстанавливается сейчас: развёрнут ли он и на сколько переехала его плоскость (Map)
+        private TurnInfo _turn;
+        private XYZ _shift;
+
+        private TurnInfo TurnOf(ElementId id)
+        {
+            if (id == null) return null;
+            if (_turned.TryGetValue(id, out var t)) return t;
+            if (_doc.GetElement(id) is View v)
+            {
+                var primary = v.GetPrimaryViewId();
+                if (primary != null && primary != ElementId.InvalidElementId && _turned.TryGetValue(primary, out t)) return t;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Разрезы и сечения, которые после «Отразить проект» смотрят с другой стороны (разработчик, 01.12.2026, лист 29
+        /// «Фрагмент 16»: стена вдоль оси отражения — на разрезе вдоль неё и на сечении 1-1 оси пошли 8…1 вместо 1…8). Зеркальных
+        /// видов Revit не делает и разворачивает вид: «вправо» вида после отражения — против прежнего. Такой вид — обратно, на
+        /// 180° вокруг вертикали через середину его рамки: разрез смотрит с прежней стороны на тот же кусок модели (рамка на
+        /// месте, линия разреза — по другую сторону рамки, ничего не пропадает), сечение сверху вниз поворачивается в своей
+        /// плоскости (смотрит вниз, как было). Кнопка Revit «развернуть разрез» не годится (разработчик проверил): разрез
+        /// смотрит на другой кусок модели, сечение — вверх, элементы пропадают, марка смотрит не туда. Каждый вид — своей
+        /// операцией, до оформления; основные — раньше зависимых. Планы и разрезы поперёк оси отражения не меняются.
+        /// </summary>
+        private void TurnViews(Snapshot snapshot)
+        {
+            var states = snapshot.Views.Where(s => s.Right != null && s.Up != null)
+                .OrderBy(s => _doc.GetElement(s.Id) is View v && v.GetPrimaryViewId() != ElementId.InvalidElementId ? 1 : 0).ToList();
+            Dictionary<string, List<Element>> viewers = null;
+            foreach (var state in states)
+            {
+                if (!(_doc.GetElement(state.Id) is ViewSection view) || TurnOf(view.Id) != null) continue;
+                if (view.RightDirection.DotProduct(state.Right) > -0.5) continue;
+                if (viewers == null) viewers = Viewers();
+                Guard("развернуть вид «" + view.Name + "»", () => TurnOne(view, state, viewers));
+            }
+        }
+
+        /// <summary>Значки видов (разрезы, сечения, выноски) по имени вида.</summary>
+        private Dictionary<string, List<Element>> Viewers()
+        {
+            var all = new Dictionary<string, List<Element>>();
+            foreach (var e in new FilteredElementCollector(_doc).OfCategory(BuiltInCategory.OST_Viewers).WhereElementIsNotElementType())
+            {
+                var name = e.get_Parameter(BuiltInParameter.VIEW_NAME)?.AsString() ?? e.Name;
+                if (string.IsNullOrEmpty(name)) continue;
+                if (!all.TryGetValue(name, out var list)) all[name] = list = new List<Element>();
+                list.Add(e);
+            }
+            return all;
+        }
+
+        private void TurnOne(ViewSection view, ViewState state, Dictionary<string, List<Element>> viewers)
+        {
+            var head = $"разворот вида | {view.Name} | ";
+            var before = $"вправо {P(view.RightDirection)}, вверх {P(view.UpDirection)}, взгляд {P(view.ViewDirection)}";
+            if (view.ViewType == ViewType.Elevation)
+            {
+                // значок фасада держит несколько видов — повернуть один нельзя
+                _report.Add(view, null, "вид", "фасад после отражения смотрит с другой стороны (чертёж слева направо наоборот) — " +
+                                              "плагин фасады не разворачивает, проверьте");
+                _report.Debug.Add(head + before + " | фасад — не трогаю");
+                return;
+            }
+            var box = view.CropBox;
+            var center = box.Transform.OfPoint((box.Min + box.Max) / 2);
+            var size = box.Max - box.Min;
+            var flat = Math.Abs(view.ViewDirection.Z) > 0.5;
+            var origin = view.Origin;
+            var far = view.get_Parameter(BuiltInParameter.VIEWER_BOUND_ACTIVE_FAR)?.AsInteger();
+            // значок вида: настоящий — обычно с номером на единицу меньше вида; иначе первый с тем же именем
+            Element viewer = null;
+            if (viewers.TryGetValue(view.Name, out var list))
+                viewer = list.FirstOrDefault(e => RevitCompat.Value(e.Id) == RevitCompat.Value(view.Id) - 1) ?? list.FirstOrDefault();
+            string how = null;
+            var why = new List<string>();
+            var errors = new List<string>();
+            using (var t = new Transaction(_doc, "RAS: развернуть вид «" + view.Name + "»"))
+            {
+                var options = t.GetFailureHandlingOptions();
+                options.SetFailuresPreprocessor(new QuietWarnings(errors));
+                t.SetFailureHandlingOptions(options);
+                t.Start();
+                // 1) значок вида — на 180° вокруг вертикали через середину рамки
+                if (viewer != null)
+                    how = TryTurn(view, state, center, size, why, "значок повёрнут", () =>
+                    {
+                        var pinned = viewer.Pinned;
+                        if (pinned) viewer.Pinned = false;
+                        ElementTransformUtils.RotateElement(_doc, viewer.Id, Line.CreateBound(center, center + XYZ.BasisZ), Math.PI);
+                        if (pinned && _doc.GetElement(viewer.Id) is Element again) again.Pinned = true;
+                    });
+                else why.Add("значок вида не найден");
+                // 2) рамка вида — повёрнутым положением
+                if (how == null)
+                    how = TryTurn(view, state, center, size, why, "рамка повёрнута", () =>
+                    {
+                        var b = view.CropBox;
+                        b.Transform = Transform.CreateRotationAtPoint(XYZ.BasisZ, Math.PI, center).Multiply(b.Transform);
+                        view.CropBox = b;
+                    });
+                if (how == null)
+                {
+                    t.RollBack();
+                    NotTurned(view, head + before, why);
+                    return;
+                }
+                if (t.Commit() != TransactionStatus.Committed)
+                {
+                    why.Add("Revit не принял: " + string.Join("; ", errors.Distinct().Take(2)));
+                    NotTurned(view, head + before, why);
+                    return;
+                }
+            }
+            var n = view.ViewDirection;
+            var shift = flat ? XYZ.Zero : n * (view.Origin - origin).DotProduct(n);
+            _turned[view.Id] = new TurnInfo { Center = center, Shift = shift, Flat = flat };
+            _report.ViewsTurned++;
+            _report.Debug.Add(head + before + $" → вправо {P(view.RightDirection)}, вверх {P(view.UpDirection)}, взгляд {P(view.ViewDirection)} | {how}; " +
+                              (flat ? "сечение — в своей плоскости" : $"плоскость вида переехала на {shift.GetLength() * 304.8:0} мм (глубина рамки " +
+                                                                       $"{Math.Abs(size.Z) * 304.8:0} мм, дальняя подрезка {(far == 0 ? "выключена" : "включена")})"));
+        }
+
+        private void NotTurned(View view, string head, List<string> why)
+        {
+            _report.Add(view, null, "вид", "после отражения смотрит с другой стороны (оси и чертёж слева направо наоборот) — развернуть не вышло, " +
+                                          "оформление поставлено по развёрнутому, проверьте");
+            _report.Debug.Add(head + " | не развёрнут: " + string.Join("; ", why));
+        }
+
+        /// <summary>
+        /// Один способ разворота — своей вложенной операцией: «вправо» и «вверх» — как до отражения, середина и размер рамки — те же.
+        /// Нет — откат, причина в why.
+        /// </summary>
+        private string TryTurn(ViewSection view, ViewState state, XYZ center, XYZ size, List<string> why, string what, Action turn)
+        {
+            using (var st = new SubTransaction(_doc))
+            {
+                st.Start();
+                try
+                {
+                    turn();
+                    _doc.Regenerate();
+                    var b = view.CropBox;
+                    var c = b.Transform.OfPoint((b.Min + b.Max) / 2);
+                    var s = b.Max - b.Min;
+                    var ok = view.RightDirection.DotProduct(state.Right) > 0.99 && view.UpDirection.DotProduct(state.Up) > 0.99 &&
+                             c.DistanceTo(center) < 0.01 && Math.Abs(Math.Abs(s.X) - Math.Abs(size.X)) < 0.01 &&
+                             Math.Abs(Math.Abs(s.Y) - Math.Abs(size.Y)) < 0.01;
+                    if (ok)
+                    {
+                        st.Commit();
+                        return what;
+                    }
+                    why.Add($"{what} — не то: вправо {P(view.RightDirection)}, вверх {P(view.UpDirection)}, середина рамки сдвинулась на " +
+                            $"{c.DistanceTo(center) * 304.8:0} мм");
+                    st.RollBack();
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                {
+                    if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                    why.Add(what + " — " + Line1(ex));
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// «Прочее» (линии, области, узлы, типовые аннотации) на развёрнутом обратно виде: Revit держит его вместе с видом, и
+        /// после разворота оно стоит, как стояло на отражённом листе, — зеркально. Если именно так (до 2 мм листа), — отразить
+        /// обратно (разрез — поперёк ширины через середину рамки, сечение — поворот на 180° там же): встаёт, как до отражения.
+        /// Уже на месте или не так — не трогать (Other покажет в итоге).
+        /// </summary>
+        private void Unturn(View view, OtherState s)
+        {
+            var e = _doc.GetElement(s.Id);
+            var box = e?.get_BoundingBox(view);
+            if (box == null || s.Center == null) return;
+            var r = view.RightDirection;
+            var u = view.UpDirection;
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var expected = Map(s.Center);
+            double Off(XYZ p)
+            {
+                var d = p - expected;
+                return Math.Sqrt(Math.Pow(d.DotProduct(r), 2) + Math.Pow(d.DotProduct(u), 2)) * mm;
+            }
+            var c = (box.Min + box.Max) / 2;
+            var now = Off(c);
+            if (now < 1) return;
+            var back = _turn.Flat ? Transform.CreateRotationAtPoint(XYZ.BasisZ, Math.PI, _turn.Center)
+                : Transform.CreateReflection(Plane.CreateByNormalAndOrigin(r, _turn.Center));
+            var after = Off(back.OfPoint(c));
+            var head = $"развёрнутый вид | {view.Name} | {RevitCompat.Value(s.Id)} | {s.What} | ";
+            if (after > 2)
+            {
+                _report.Debug.Add(head + $"не на месте ({now:0.#} мм листа), разворот не помог бы ({after:0.#} мм) — не трогаю");
+                return;
+            }
+            if (_turn.Flat) ElementTransformUtils.RotateElement(_doc, s.Id, Line.CreateBound(_turn.Center, _turn.Center + XYZ.BasisZ), Math.PI);
+            else ElementTransformUtils.MirrorElements(_doc, new List<ElementId> { s.Id }, Plane.CreateByNormalAndOrigin(r, _turn.Center), false);
+            _report.OthersTurned++;
+            _report.Debug.Add(head + $"стоял зеркально ({now:0.#} мм листа от места) — " + (_turn.Flat ? "повёрнут" : "отражён") + " обратно");
+        }
+
         // ── вид на листе ──
 
         /// <summary>
@@ -437,6 +681,12 @@ namespace RASv2.BlockMirrorRotation.Revit
                         var viewer = viewerOf[section.Id];
                         var name = section.Name;
                         One(plans[0].Key, viewer.Id, "значок разреза «" + name + "»", () => Unmirror(plans[0].Key, viewer, section));
+                        // развёрнутый обратно разрез смотрит на тот же кусок модели, длина линии — прежняя (TurnViews)
+                        if (_turned.ContainsKey(section.Id))
+                        {
+                            _report.Debug.Add($"разрез | {name} | развёрнут обратно — длина линии не подгоняется");
+                            continue;
+                        }
                         One(plans[0].Key, viewer.Id, "линия разреза «" + name + "»", () => Section(plans, section, snapshot.SectionEnds[section.Id]));
                     }
                     t.Commit();
@@ -1254,7 +1504,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             // элементами — отметка на разрезе остаётся у тех же размеров)
             if (created == null)
             {
-                created = NewSpot(view, s, reference, Map, out var whyMap);
+                created = NewSpot(view, s, reference, MapModel, out var whyMap);
                 if (created == null)
                 {
                     _report.SpotsKept++;
@@ -2978,6 +3228,12 @@ namespace RASv2.BlockMirrorRotation.Revit
             // допуск — 1 мм на листе
             var tolerance = 0.001 * state.Scale / 0.3048;
             var off = center.DistanceTo(expected);
+            // развёрнутый обратно разрез: глубина не в счёт (плоскость вида переехала), только место на листе
+            if (_turn != null)
+            {
+                var dd = center - expected;
+                off = Math.Sqrt(Math.Pow(dd.DotProduct(view.RightDirection), 2) + Math.Pow(dd.DotProduct(view.UpDirection), 2));
+            }
             // элементы узлов и типовые аннотации, которые снаружи чертежа (до или после), — в разбор: как устроены метки
             // разрезов, сделанные семействами (19.11.2026, лист 5 — разрезы 1-1 и 2-2 опалубочного чертежа)
             if (e is FamilyInstance fi && state.Model != null && state.Anchor != null && state.Right != null &&
