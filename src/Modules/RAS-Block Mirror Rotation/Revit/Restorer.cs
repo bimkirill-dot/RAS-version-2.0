@@ -847,24 +847,44 @@ namespace RASv2.BlockMirrorRotation.Revit
             // отражение поперёк высоты через якорь — все сразу, одной операцией
             if (_turn.Flat && _sheet && _turn.Origin0 != null)
             {
-                var all = state.Others.Select(o => o.Id).Where(id => _doc.GetElement(id) != null).ToList();
-                if (all.Count == 0) return;
+                // Revit сдвигает вместе с началом вида не всё: линии и линии обрыва — да, типовые аннотации — нет (01.12.2026,
+                // прогон 14–41, лист 36: две аннотации ушли на 228 мм за лист, и сечение подняло «внутрь листа» на верхний вид).
+                // По элементу: после отражения поперёк высоты — со сдвигом начала назад или без, что ближе к месту по габариту
                 var back = _turn.Origin0 - view.Origin;
                 var plane = Plane.CreateByNormalAndOrigin(u, Map(state.Anchor));
-                if (back.GetLength() > Eps) ElementTransformUtils.MoveElements(_doc, all, back);
-                ElementTransformUtils.MirrorElements(_doc, all, plane, false);
-                _doc.Regenerate();
+                var flip = Transform.CreateReflection(plane);
+                var moved = new List<ElementId>();
+                var kept = new List<ElementId>();
                 var fit = 0;
                 foreach (var o in state.Others)
                 {
                     var e = _doc.GetElement(o.Id);
-                    var box = e == null ? null : Snapshot.BoxOf(e, view);
+                    if (e == null) continue;
+                    var box = Snapshot.BoxOf(e, view);
                     var was = o.Box != null ? (o.Box[0] + o.Box[1]) / 2 : o.Center;
-                    if (box != null && was != null && Len(Keep(view, state, was) - (box[0] + box[1]) / 2) <= 2) fit++;
+                    if (box == null || was == null || back.GetLength() <= Eps)
+                    {
+                        moved.Add(o.Id);
+                        continue;
+                    }
+                    var c = (box[0] + box[1]) / 2;
+                    var target = Keep(view, state, was);
+                    var withShift = Len(target - flip.OfPoint(c + back));
+                    var without = Len(target - flip.OfPoint(c));
+                    if (without + 0.5 < withShift) kept.Add(o.Id);
+                    else moved.Add(o.Id);
+                    if (Math.Min(withShift, without) <= 2) fit++;
                 }
-                _report.OthersTurned += all.Count;
-                _report.Debug.Add($"развёрнутый вид | {view.Name} | прочее {all.Count} — сдвиг начала вида назад ({Len(back):0.#} мм листа) и " +
-                                  $"отражение поперёк высоты; по габаритам на месте {fit}");
+                if (moved.Count + kept.Count == 0) return;
+                if (moved.Count > 0)
+                {
+                    if (back.GetLength() > Eps) ElementTransformUtils.MoveElements(_doc, moved, back);
+                    ElementTransformUtils.MirrorElements(_doc, moved, plane, false);
+                }
+                if (kept.Count > 0) ElementTransformUtils.MirrorElements(_doc, kept, plane, false);
+                _report.OthersTurned += moved.Count + kept.Count;
+                _report.Debug.Add($"развёрнутый вид | {view.Name} | прочее {moved.Count + kept.Count}: со сдвигом начала вида назад ({Len(back):0.#} мм листа) " +
+                                  $"{moved.Count}, без него {kept.Count}, всё — отражение поперёк высоты; по габаритам на месте {fit}");
                 return;
             }
             var ids = new List<ElementId>();
@@ -1669,11 +1689,14 @@ namespace RASv2.BlockMirrorRotation.Revit
             var q1 = current.GetEndPoint(1);
             // какой новый конец — бывший конец 0: тот, что ближе к его точке на листе
             var swap = a.DistanceTo(q1) + b.DistanceTo(q0) < a.DistanceTo(q0) + b.DistanceTo(q1);
+            var u = (q1 - q0).Normalize();
+            // концы вдоль линии оси — в обратном порядке (выбор по расстоянию ошибся: прогон 14–41, листы 17 и 41, оси «3» и «5»
+            // не ставились — «концы поменялись местами») — поменять выбор
+            if (((swap ? a : b) - (swap ? b : a)).DotProduct(u) <= Eps) swap = !swap;
             var t0 = swap ? b : a;
             var t1 = swap ? a : b;
             var type0 = swap ? d.Type1 : d.Type0;
             var type1 = swap ? d.Type0 : d.Type1;
-            var u = (q1 - q0).Normalize();
             var p0 = q0 + u * (t0 - q0).DotProduct(u);
             var p1 = q0 + u * (t1 - q0).DotProduct(u);
             if ((p1 - p0).DotProduct(u) <= Eps) return false;
