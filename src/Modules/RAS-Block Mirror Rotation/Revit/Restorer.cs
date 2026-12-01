@@ -220,6 +220,10 @@ namespace RASv2.BlockMirrorRotation.Revit
         // откатить весь вид («Один или несколько опорных элементов размеров сейчас некорректны», прогон 25.11 17:34, лист 19)
         private bool _safe;
 
+        // опыты мостом (tools\RevitDev): переменная процесса RAS_MIRROR_EXP — какие шаги перестройки размеров выключить
+        private static bool Off(string step) =>
+            (Environment.GetEnvironmentVariable("RAS_MIRROR_EXP") ?? "").Split(',').Contains(step);
+
         // надписи размеров вида, которые плагин ставит или держит (перестроенные и отражённые Revit): в конце вида и после
         // сохранения вида сверить ещё раз — Revit при сохранении уводит надписи «лесенкой» (25.11.2026, лист 14; 27.11.2026, лист
         // 14, прогоны 15:58 и 16:09: «100x6», «100x8», «200x3», «100x10» на длинных выносках)
@@ -2333,29 +2337,35 @@ namespace RASv2.BlockMirrorRotation.Revit
             // если встают на место из «до»
             foreach (var u in unread)
             {
-                if (created == null) break;
+                if (created == null || _safe || Off("unread")) break;
                 var tried = 0;
                 var lostBefore = lost;
-                foreach (var c in StringCandidates(u).Take(120))
+                var colon = u.IndexOf(':');
+                Element owner = null;
+                try { owner = colon > 0 ? _doc.GetElement(u.Substring(0, colon)) : null; }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                foreach (var cr in Checked(view, owner, StringCandidates(u), false, false).Take(120))
                 {
-                    Reference cr;
-                    try { cr = Reference.ParseFromStableRepresentation(_doc, c); }
-                    catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
-                    catch (ArgumentException) { continue; }
                     tried++;
                     var trial = new ReferenceArray();
                     foreach (Reference r in refs) trial.Append(r);
                     trial.Append(cr);
-                    Dimension next;
-                    try { next = Create(view, line, trial, type); }
-                    catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
-                    if (next == null) continue;
-                    if (next.References.Size <= created.References.Size ||
-                        Score(Values(next), s.Values) <= Score(Values(created), s.Values) || Zeros(next) > Zeros(s.Values))
+                    Dimension next = null;
+                    using (var st = new SubTransaction(_doc))
                     {
-                        _doc.Delete(next.Id);
-                        continue;
+                        st.Start();
+                        try { next = Create(view, line, trial, type); }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException) { next = null; }
+                        if (next != null && next.References.Size > created.References.Size &&
+                            Score(Values(next), s.Values) > Score(Values(created), s.Values) && Zeros(next) <= Zeros(s.Values))
+                            st.Commit();
+                        else
+                        {
+                            st.RollBack();
+                            next = null;
+                        }
                     }
+                    if (next == null) continue;
                     _doc.Delete(created.Id);
                     created = next;
                     refs = trial;
@@ -2366,7 +2376,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (lost == lostBefore)
                     _report.Debug.Add($"размер | {view.Name} | {RevitCompat.Value(s.Id)} | ссылка не прочитана: {u}; вариантов прочитано {tried}");
             }
-            if (created != null && lost == 0 && !SameValues(created, s))
+            if (created != null && lost == 0 && !_safe && !Off("remeasure") && !SameValues(created, s))
             {
                 var fixedRefs = Remeasure(view, line, created, s, out var measured);
                 _report.Debug.Add($"размер | {view.Name} | {RevitCompat.Value(s.Id)} | перестроен{built}: {measured}" +
@@ -3578,6 +3588,23 @@ namespace RASv2.BlockMirrorRotation.Revit
                 try { return Create(view, line, r, type); }
                 catch (Autodesk.Revit.Exceptions.ApplicationException) { return null; }
             }
+            // проба — в своей подтранзакции: неудачная постройка оставляет сообщение Revit, и при фиксации откатывался весь вид
+            // («опорные элементы размеров некорректны», лист 37 — проверено мостом 01.12.2026: без проб вид принимается)
+            Dimension Trial(ReferenceArray r, Func<Dimension, bool> accept)
+            {
+                using (var st = new SubTransaction(_doc))
+                {
+                    st.Start();
+                    var d = TryCreate(r);
+                    if (d != null && accept(d))
+                    {
+                        st.Commit();
+                        return d;
+                    }
+                    st.RollBack();
+                    return null;
+                }
+            }
             int Missing(Dimension c, ReferenceArray r) => c == null ? int.MaxValue : r.Size - c.References.Size;
             var created = TryCreate(refs);
             foreach (var useLine in new[] { false, true })
@@ -3585,19 +3612,16 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (Missing(created, refs) <= 0) break;
                 var again = Datums(view, refs, created, out var renewed, useLine);
                 if (renewed == 0) continue;
-                var next = TryCreate(again);
+                var was = created;
+                var wasRefs = refs;
+                var next = Trial(again, x => Missing(x, again) < Missing(was, wasRefs));
                 if (next == null) continue;
-                if (Missing(next, again) >= Missing(created, refs))
-                {
-                    _doc.Delete(next.Id);
-                    continue;
-                }
                 if (created != null) _doc.Delete(created.Id);
                 created = next;
                 refs = again;
                 if (useLine) how += "; оси — линиями на виде";
             }
-            if (created == null || Missing(created, refs) <= 0) return created;
+            if (created == null || Missing(created, refs) <= 0 || _safe || Off("lost")) return created;
             // прочие потерянные ссылки — соседние варианты (не больше 60 на ссылку)
             var kept = new HashSet<string>();
             foreach (Reference r in created.References) kept.Add(r.ConvertToStableRepresentation(_doc));
@@ -3608,19 +3632,18 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 if (kept.Contains(list[i].ConvertToStableRepresentation(_doc))) continue;
                 if (_doc.GetElement(list[i].ElementId) is DatumPlane) continue;
-                foreach (var c in CandidateRefs(view, list[i]).Take(60))
+                // только геометрия модели: ссылка из геометрии вида (край сечения) бралась в размер, а при пересчёте Revit
+                // отвергал весь вид — «опорные элементы размеров некорректны» (лист 37, проверено мостом 01.12.2026)
+                foreach (var c in CandidateRefs(view, list[i], false).Take(60))
                 {
                     var trial = new ReferenceArray();
                     for (var j = 0; j < list.Count; j++) trial.Append(j == i ? c : list[j]);
-                    var next = TryCreate(trial);
+                    var was = created;
+                    var wasRefs = refs;
+                    var next = Trial(trial, x => Missing(x, trial) < Missing(was, wasRefs) &&
+                                                 (before == null || Score(Values(x), before) > Score(Values(was), before) &&
+                                                  Zeros(x) <= Zeros(before)));
                     if (next == null) continue;
-                    if (Missing(next, trial) >= Missing(created, refs) ||
-                        before != null && (Score(Values(next), before) <= Score(Values(created), before) ||
-                                           Zeros(next) > Zeros(before)))
-                    {
-                        _doc.Delete(next.Id);
-                        continue;
-                    }
                     _doc.Delete(created.Id);
                     created = next;
                     refs = trial;
@@ -3653,7 +3676,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // ось и уровень — линией на этом виде: Revit берёт в новый размер только её (проверено мостом 01.12.2026,
                     // лист 20: ссылки размера на оси, Reference(ось) и линия оси в модели — «Invalid number of references», три оси
                     // терялись, и размер «42 / 108» не перестраивался)
-                    if (line && (e is Grid || e is Level)) fresh = DatumLine(view, e);
+                    if (line && !Off("line") && (e is Grid || e is Level)) fresh = DatumLine(view, e);
                     if (fresh == null && e is Grid grid) fresh = new Reference(grid);
                     else if (fresh == null && e is Level level) fresh = level.GetPlaneReference();
                     else if (e is ReferencePlane plane) fresh = plane.GetReference();
@@ -3820,37 +3843,51 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Варианты ссылки для замера: по её записи (<see cref="Candidates"/>), затем все грани и рёбра её элемента из
         /// геометрии на виде и модели (лист 20: край сечения стены «10:CUT_EDGE/3» — на 14,9 м, грань «10:SURFACE» — на месте).
         /// </summary>
-        private IEnumerable<Reference> CandidateRefs(View view, Reference r)
+        private IEnumerable<Reference> CandidateRefs(View view, Reference r, bool viewGeometry = true) =>
+            Checked(view, _doc.GetElement(r.ElementId), StringCandidates(r.ConvertToStableRepresentation(_doc)), true, viewGeometry);
+
+        /// <summary>
+        /// Варианты по записи, которые есть на самом деле: у стержня — все прочитанные (граней стержня нет в геометрии), у прочих —
+        /// только те, что есть в геометрии элемента на виде или в модели (лист 37, 01.12.2026: ребро стены «10:LINEAR» по номеру
+        /// читалось и бралось в размер, а при пересчёте Revit отвергал весь вид — «опорные элементы размеров некорректны»);
+        /// с geometry — затем и все грани и рёбра элемента.
+        /// </summary>
+        private IEnumerable<Reference> Checked(View view, Element e, IEnumerable<string> candidates, bool geometry,
+                                               bool viewGeometry = true)
         {
             var seen = new HashSet<string>();
-            foreach (var c in StringCandidates(r.ConvertToStableRepresentation(_doc)))
+            var real = new List<KeyValuePair<string, Reference>>();
+            if (e != null && !(e is Autodesk.Revit.DB.Structure.Rebar) && !(e is DatumPlane))
+                foreach (var withView in viewGeometry ? new[] { true, false } : new[] { false })
+                {
+                    var found = new List<Reference>();
+                    try
+                    {
+                        var opt = new Options { ComputeReferences = true, IncludeNonVisibleObjects = true };
+                        if (withView) opt.View = view;
+                        GeometryRefs(e.get_Geometry(opt), found);
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                    foreach (var g in found)
+                    {
+                        try { real.Add(new KeyValuePair<string, Reference>(g.ConvertToStableRepresentation(_doc), g)); }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                    }
+                }
+            var realSet = new HashSet<string>(real.Select(x => x.Key));
+            var rebar = e is Autodesk.Revit.DB.Structure.Rebar;
+            foreach (var c in candidates)
             {
+                if (!rebar && !realSet.Contains(c)) continue;
                 Reference cr = null;
                 try { cr = Reference.ParseFromStableRepresentation(_doc, c); }
                 catch (Autodesk.Revit.Exceptions.ApplicationException) { }
                 catch (ArgumentException) { }
                 if (cr != null && seen.Add(c)) yield return cr;
             }
-            var e = _doc.GetElement(r.ElementId);
-            if (e == null || e is DatumPlane) yield break;
-            foreach (var withView in new[] { true, false })
-            {
-                var found = new List<Reference>();
-                try
-                {
-                    var opt = new Options { ComputeReferences = true, IncludeNonVisibleObjects = true };
-                    if (withView) opt.View = view;
-                    GeometryRefs(e.get_Geometry(opt), found);
-                }
-                catch (Autodesk.Revit.Exceptions.ApplicationException) { }
-                foreach (var g in found)
-                {
-                    string st;
-                    try { st = g.ConvertToStableRepresentation(_doc); }
-                    catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
-                    if (seen.Add(st)) yield return g;
-                }
-            }
+            if (!geometry) yield break;
+            foreach (var g in real)
+                if (seen.Add(g.Key)) yield return g.Value;
         }
 
         private static readonly Regex BarRef = new Regex(@"^(.*:)(2\d{6})(:\d{7})$");
@@ -4792,7 +4829,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (f.GetSeverity() == FailureSeverity.Warning) accessor.DeleteWarning(f);
                 else
                 {
-                    _errors.Add(f.GetDescriptionText());
+                    var ids = f.GetFailingElementIds().Select(RevitCompat.Value).Take(5).ToList();
+                    _errors.Add(f.GetDescriptionText() + (ids.Count > 0 ? " [" + string.Join(", ", ids) + "]" : ""));
                     rollback = true;
                 }
             }
