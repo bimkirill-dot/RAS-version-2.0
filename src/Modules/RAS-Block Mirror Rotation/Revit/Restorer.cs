@@ -1298,50 +1298,87 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Add(view, d.Id, "«" + d.Name + "»", "ось (уровень) удалена после отражения");
                 return;
             }
+            // концы — как на листе: кружок остаётся с той же стороны листа (разработчик, 13.11.2026: «везде как на листе»)
+            var a = Keep(view, state, d.End0);
+            var b = Keep(view, state, d.End1);
             var current = datum.GetCurvesInView(DatumExtentType.ViewSpecific, view).FirstOrDefault();
-            var fromModel = false;
-            // после поворота вида (TurnViews) Revit может отдать ось только границей модели (01.12.2026, сечение 1-1 листа 31: оси
-            // молча не ставились — ушли за верх листа без кружков); тогда — она, концы ставятся на виде как обычно
-            if (current == null || !current.IsBound)
+            if (current != null && current.IsBound)
             {
-                // концы — 2D на этом виде, и линия вида — заново; нет её и тогда — линия модели
-                try
+                if (!PlaceDatum(view, d, datum, current, a, b))
+                    _report.Add(view, d.Id, "«" + d.Name + "»", "концы не восстановлены: после отражения они поменялись местами");
+                return;
+            }
+            // линии вида Revit не отдаёт (01.12.2026, сечение 1-1 листа 31 после поворота вида: оси ушли за верх листа без
+            // кружков, руками ставятся): какую линию он примет за линию оси, заранее не знать («The curve is unbound or not
+            // coincident with the original one of the datum plane» — и на линии модели на виде, и на ней же в плоскости вида) —
+            // пробовать по очереди, каждую своей вложенной операцией; в разбор — что вышло
+            var n = view.ViewDirection;
+            Curve Flat(Curve c) => c is Line l && l.IsBound
+                ? Line.CreateBound(l.GetEndPoint(0) - n * (l.GetEndPoint(0) - a).DotProduct(n), l.GetEndPoint(1) - n * (l.GetEndPoint(1) - a).DotProduct(n))
+                : null;
+            var ways = new List<Tuple<string, Func<Curve>>>
+            {
+                Tuple.Create("концы 2D, линия вида", (Func<Curve>)(() =>
                 {
                     datum.SetDatumExtentType(DatumEnds.End0, view, DatumExtentType.ViewSpecific);
                     datum.SetDatumExtentType(DatumEnds.End1, view, DatumExtentType.ViewSpecific);
                     _doc.Regenerate();
-                    current = datum.GetCurvesInView(DatumExtentType.ViewSpecific, view).FirstOrDefault();
-                }
-                catch (Autodesk.Revit.Exceptions.ApplicationException)
-                {
-                    // не переводится в 2D — по линии модели
-                }
-                if (current == null || !current.IsBound)
-                {
-                    current = datum.GetCurvesInView(DatumExtentType.Model, view).FirstOrDefault();
-                    fromModel = true;
-                }
-                _report.Debug.Add($"ось | {view.Name} | «{d.Name}» | линии вида нет — " + (current != null && current.IsBound ? "по линии модели" : "и линии модели нет"));
-            }
-            if (current == null || !current.IsBound)
+                    return datum.GetCurvesInView(DatumExtentType.ViewSpecific, view).FirstOrDefault();
+                })),
+                Tuple.Create("линия оси в модели", (Func<Curve>)(() => (datum as Grid)?.Curve)),
+                Tuple.Create("линия модели на виде", (Func<Curve>)(() => datum.GetCurvesInView(DatumExtentType.Model, view).FirstOrDefault())),
+                Tuple.Create("линия оси в модели в плоскости вида", (Func<Curve>)(() => Flat((datum as Grid)?.Curve))),
+                Tuple.Create("линия модели на виде в плоскости вида", (Func<Curve>)(() => Flat(datum.GetCurvesInView(DatumExtentType.Model, view).FirstOrDefault()))),
+            };
+            var tried = new List<string>();
+            foreach (var way in ways)
             {
-                _report.Add(view, d.Id, "«" + d.Name + "»", "ось (уровень) не восстановлена: Revit не отдаёт её линию на виде — проверьте");
-                return;
+                using (var st = new SubTransaction(_doc))
+                {
+                    st.Start();
+                    try
+                    {
+                        var curve = way.Item2();
+                        if (curve == null || !curve.IsBound)
+                        {
+                            st.RollBack();
+                            tried.Add(way.Item1 + " — нет");
+                            continue;
+                        }
+                        if (!PlaceDatum(view, d, datum, curve, a, b))
+                        {
+                            st.RollBack();
+                            tried.Add(way.Item1 + " — концы поменялись местами");
+                            continue;
+                        }
+                        st.Commit();
+                        _report.Debug.Add($"ось | {view.Name} | «{d.Name}» | линии вида нет — встала по способу «{way.Item1}»" +
+                                          (tried.Count > 0 ? " (до того: " + string.Join("; ", tried) + ")" : ""));
+                        return;
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                    {
+                        if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                        tried.Add(way.Item1 + " — " + Line1(ex));
+                    }
+                }
             }
+            _report.Add(view, d.Id, "«" + d.Name + "»", "ось (уровень) не восстановлена: Revit не принял её линию на виде — поправьте вручную");
+            _report.Debug.Add($"ось | {view.Name} | «{d.Name}» | линии вида нет, не встала: " + string.Join("; ", tried) +
+                              $" | ось в модели {P((datum as Grid)?.Curve?.GetEndPoint(0))}…{P((datum as Grid)?.Curve?.GetEndPoint(1))}, " +
+                              $"концы на листе {P(a)}…{P(b)}, начало вида {P(view.Origin)}, взгляд {P(view.ViewDirection)}, " +
+                              $"область видимости оси {Id(datum.get_Parameter(BuiltInParameter.DATUM_VOLUME_OF_INTEREST)?.AsElementId())}, " +
+                              $"вида {Id(view.get_Parameter(BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP)?.AsElementId())}");
+        }
+
+        /// <summary>
+        /// Концы оси на виде — по линии оси current (в ту же точку листа, что до отражения: a, b), тип концов и кружки; концы
+        /// поменялись местами — false.
+        /// </summary>
+        private bool PlaceDatum(View view, DatumState d, DatumPlane datum, Curve current, XYZ a, XYZ b)
+        {
             var q0 = current.GetEndPoint(0);
             var q1 = current.GetEndPoint(1);
-            // концы — как на листе: кружок остаётся с той же стороны листа (разработчик, 13.11.2026: «везде как на листе»)
-            var a = Keep(view, state, d.End0);
-            var b = Keep(view, state, d.End1);
-            // линия модели — на высоте оси в модели, а линия вида должна лежать там же, где лежала до отражения (в плоскости
-            // вида): иначе Revit отвергает её — «The curve is unbound or not coincident with the original one of the datum plane»
-            // (01.12.2026, прогон 16:05, сечение 1-1 листа 31, все 6 осей)
-            if (fromModel)
-            {
-                var n = view.ViewDirection;
-                q0 = q0 - n * (q0 - a).DotProduct(n);
-                q1 = q1 - n * (q1 - a).DotProduct(n);
-            }
             // какой новый конец — бывший конец 0: тот, что ближе к его точке на листе
             var swap = a.DistanceTo(q1) + b.DistanceTo(q0) < a.DistanceTo(q0) + b.DistanceTo(q1);
             var t0 = swap ? b : a;
@@ -1351,11 +1388,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             var u = (q1 - q0).Normalize();
             var p0 = q0 + u * (t0 - q0).DotProduct(u);
             var p1 = q0 + u * (t1 - q0).DotProduct(u);
-            if ((p1 - p0).DotProduct(u) <= Eps)
-            {
-                _report.Add(view, d.Id, "«" + d.Name + "»", "концы не восстановлены: после отражения они поменялись местами");
-                return;
-            }
+            if ((p1 - p0).DotProduct(u) <= Eps) return false;
             // конец с 3D-границей, который после отражения не на прежнем месте листа (больше 0,5 мм), — 2D на этом виде: 3D-граница
             // общая для всех видов, Revit отражает её вместе с моделью (разработчик, 16.11.2026: «оси должны быть снизу»)
             var mm = 304.8 / Math.Max(1, view.Scale);
@@ -1375,6 +1408,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             Bubble(datum, view, DatumEnds.End0, swap ? d.Bubble1 : d.Bubble0);
             Bubble(datum, view, DatumEnds.End1, swap ? d.Bubble0 : d.Bubble1);
             _report.Datums++;
+            return true;
         }
 
         private static void Bubble(DatumPlane datum, View view, DatumEnds end, bool show)
