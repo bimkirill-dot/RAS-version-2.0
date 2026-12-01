@@ -23,23 +23,37 @@ ROOT = r'D:\Code\RAS_v_2.0\out\Releases\2026'
 DATA = os.path.join(os.environ['LOCALAPPDATA'], 'RAS_v_2.0', 'RAS-Block Mirror Rotation')
 
 
-def _resolve(sender, e):
-    name = e.Name.split(',')[0]
+# Свежая сборка модуля — в своём выгружаемом контексте (AssemblyLoadContext, collectible), после прогона — выгрузить.
+# Assembly.Load(байты) оставлял копии сборки в Revit навсегда, и WPF плагина по имени «RASv2.BlockMirrorRotation»
+# находил копию моста — окно «Отразить блок» не открывалось: «отсутствует ресурс … ui/mirrorwindow.xaml» (01.12.2026).
+from System import GC, Func
+from System.IO import MemoryStream
+from System.Reflection import AssemblyName
+from System.Runtime.Loader import AssemblyLoadContext
+
+
+def _loaded(name):
+    # нужная зависимость (RASv2.Core и прочие) — та, что уже загружена плагином, не из контекста моста
     for a in AppDomain.CurrentDomain.GetAssemblies():
-        if a.GetName().Name == name and not a.IsDynamic:
-            return a
+        if a.GetName().Name != name or a.IsDynamic:
+            continue
+        ctx = AssemblyLoadContext.GetLoadContext(a)
+        if ctx is not None and (ctx.Name or '').startswith('ras-dev'):
+            continue
+        return a
     return None
 
 
-if AppDomain.CurrentDomain.GetData('ras-dev-resolve') is None:
-    AppDomain.CurrentDomain.AssemblyResolve += ResolveEventHandler(_resolve)
-    AppDomain.CurrentDomain.SetData('ras-dev-resolve', 'yes')
-
+GC.Collect()
+GC.WaitForPendingFinalizers()
 build = io.open(os.path.join(ROOT, 'dev.txt'), encoding='utf-8-sig').read().strip()
 folder = os.path.join(ROOT, build)
 dll = os.path.join(folder, 'RASv2.BlockMirrorRotation.dll')
 pdb = os.path.join(folder, 'RASv2.BlockMirrorRotation.pdb')
-asm = Assembly.Load(File.ReadAllBytes(dll), File.ReadAllBytes(pdb) if os.path.isfile(pdb) else None)
+alc = AssemblyLoadContext('ras-dev ' + build, True)
+alc.Resolving += Func[AssemblyLoadContext, AssemblyName, Assembly](lambda ctx, an: _loaded(an.Name))
+asm = alc.LoadFromStream(MemoryStream(File.ReadAllBytes(dll)),
+                         MemoryStream(File.ReadAllBytes(pdb)) if os.path.isfile(pdb) else None)
 
 
 def T(name):
@@ -178,3 +192,10 @@ with io.open(os.path.join(out, u'разбор.txt'), 'w', encoding='utf-8') as f
 result = {'build': build, 'out': out, 'before': before, 'views': chosen.Count, 'gone': gone, 'total': total,
           'rows': len(rows), 'shots': shots, 'kept': bool(args.get('keep'))}
 print(u'готово: {0}'.format(out))
+
+# контекст моста — выгрузить: сборка уйдёт из Revit, когда на неё не останется ссылок (следующий прогон начинается с GC)
+restorer = report = saved = snapshot = sub = transform = None
+SnapshotFile = Snapshot = Restorer = SheetShots = PlanTransform = PointPair = None
+asm = None
+alc.Unload()
+alc = None
