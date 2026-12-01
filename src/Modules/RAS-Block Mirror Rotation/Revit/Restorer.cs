@@ -270,8 +270,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _rowsCleared.Clear();
                     var pinned = Unpin(state);
                     // развёрнутый обратно вид: линии, области, узлы, стоящие зеркально, — обратно
-                    if (_turn != null)
-                        foreach (var other in state.Others) One(view, other.Id, null, () => Unturn(view, state, other));
+                    if (_turn != null) One(view, view.Id, "прочее развёрнутого вида", () => UnturnAll(view, state));
                     foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, state, d));
                     var heads = TagHeads(view, state);
                     foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(view, state, tag, heads));
@@ -630,77 +629,94 @@ namespace RASv2.BlockMirrorRotation.Revit
         }
 
         /// <summary>
-        /// «Прочее» (линии, области, узлы, типовые аннотации) на развёрнутом обратно виде: Revit держит его вместе с видом, и
-        /// после разворота оно стоит, как стояло на отражённом листе. Разрез — зеркально поперёк ширины через середину рамки:
-        /// отразить обратно. Сечение сверху вниз — как на листе до отражения (01.12.2026, сечение 1-1 листа 29: скобки рядов
-        /// марок): отразить поперёк высоты через якорь вида (после поворота вида — сначала повернуть обратно). Способ — тот, после
-        /// которого середина встаёт на место (до 2 мм листа); уже на месте или ни один — не трогать (Other покажет в итоге).
+        /// «Прочее» (линии, области, узлы, типовые аннотации, линии обрыва) на развёрнутом обратно виде — на место (разрез — как
+        /// отражённое, сечение сверху вниз — как на листе до отражения). Revit двигает его при отражении и при повороте вида
+        /// по-своему, способ угадывать нельзя (01.12.2026: на разрезе «Фрагмент 16» всё встало отражением поперёк ширины; на
+        /// сечении 1-1 листа 29 линии обрыва — сдвигом в 434 мм, на сечении листа 31 линии — отражением поперёк высоты и сдвигом
+        /// 132 мм; по одному элементу соединённые линии рвались — «Не удалось сохранить элементы присоединенными», и Revit
+        /// откатывал весь вид). Поэтому способ — один на вид, по данным: из «как есть», отражений поперёк ширины или высоты и
+        /// поворота на 180° — тот, после которого с одним общим сдвигом на место (до 2 мм листа) встаёт больше всего элементов,
+        /// не меньше половины; поровну — раньше по списку (отражение). Применяется ко всем не стоящим на месте сразу, одной
+        /// операцией — соединения линий сохраняются. Не нашёлся — не трогать (Other покажет в итоге).
         /// </summary>
-        private void Unturn(View view, ViewState state, OtherState s)
+        private void UnturnAll(View view, ViewState state)
         {
-            var e = _doc.GetElement(s.Id);
-            var box = e == null ? null : Snapshot.BoxOf(e, view);
-            var was = s.Box != null ? (s.Box[0] + s.Box[1]) / 2 : s.Center;
-            if (box == null || was == null) return;
             var r = view.RightDirection;
             var u = view.UpDirection;
             var mm = 304.8 / Math.Max(1, view.Scale);
-            var expected = _sheet ? Keep(view, state, was) : Map(was);
-            double Off(XYZ p)
+            double Len(XYZ d) => Math.Sqrt(Math.Pow(d.DotProduct(r), 2) + Math.Pow(d.DotProduct(u), 2)) * mm;
+            var ids = new List<ElementId>();
+            var now = new List<XYZ>();
+            var want = new List<XYZ>();
+            foreach (var s in state.Others)
             {
-                var d = p - expected;
-                return Math.Sqrt(Math.Pow(d.DotProduct(r), 2) + Math.Pow(d.DotProduct(u), 2)) * mm;
+                var e = _doc.GetElement(s.Id);
+                var box = e == null ? null : Snapshot.BoxOf(e, view);
+                var was = s.Box != null ? (s.Box[0] + s.Box[1]) / 2 : s.Center;
+                if (box == null || was == null) continue;
+                var c = (box[0] + box[1]) / 2;
+                var w = _sheet ? Keep(view, state, was) : Map(was);
+                if (Len(w - c) < 1) continue;
+                ids.Add(s.Id);
+                now.Add(c);
+                want.Add(w);
             }
-            var c = (box[0] + box[1]) / 2;
-            var now = Off(c);
-            if (now < 1) return;
+            var head = $"развёрнутый вид | {view.Name} | ";
+            if (ids.Count == 0)
+            {
+                _report.Debug.Add(head + "прочее на месте");
+                return;
+            }
             var axis = Line.CreateBound(_turn.Center, _turn.Center + XYZ.BasisZ);
             var turn = Transform.CreateRotationAtPoint(XYZ.BasisZ, Math.PI, _turn.Center);
-            var ids = new List<ElementId> { s.Id };
             var ways = new List<Tuple<string, Transform, Action>>();
-            if (!_turn.Flat)
+            void Mirror(XYZ normal, XYZ origin, string name)
             {
-                var plane = Plane.CreateByNormalAndOrigin(r, _turn.Center);
-                ways.Add(Tuple.Create("отражён обратно", Transform.CreateReflection(plane),
-                                      (Action)(() => ElementTransformUtils.MirrorElements(_doc, ids, plane, false))));
+                var plane = Plane.CreateByNormalAndOrigin(normal, origin);
+                ways.Add(Tuple.Create(name, Transform.CreateReflection(plane), (Action)(() => ElementTransformUtils.MirrorElements(_doc, ids, plane, false))));
             }
-            else if (_sheet)
-            {
-                var plane = Plane.CreateByNormalAndOrigin(u, Map(state.Anchor));
-                var flip = Transform.CreateReflection(plane);
-                ways.Add(Tuple.Create("отражён поперёк высоты — как на листе", flip,
-                                      (Action)(() => ElementTransformUtils.MirrorElements(_doc, ids, plane, false))));
-                ways.Add(Tuple.Create("повёрнут обратно и отражён поперёк высоты — как на листе", flip.Multiply(turn), (Action)(() =>
-                {
-                    ElementTransformUtils.RotateElement(_doc, s.Id, axis, Math.PI);
-                    ElementTransformUtils.MirrorElements(_doc, ids, plane, false);
-                })));
-            }
-            else ways.Add(Tuple.Create("повёрнут обратно", turn, (Action)(() => ElementTransformUtils.RotateElement(_doc, s.Id, axis, Math.PI))));
-            var head = $"развёрнутый вид | {view.Name} | {RevitCompat.Value(s.Id)} | {s.What} | ";
+            var anchor = state.Anchor != null ? Map(state.Anchor) : _turn.Center;
+            Mirror(r, _turn.Center, "отражение поперёк ширины");
+            Mirror(u, anchor, "отражение поперёк высоты");
+            ways.Add(Tuple.Create("поворот на 180°", turn, (Action)(() => ElementTransformUtils.RotateElements(_doc, ids, axis, Math.PI))));
+            ways.Add(Tuple.Create("как есть", Transform.Identity, (Action)(() => { })));
+            Tuple<string, Transform, Action> best = null;
+            XYZ bestShift = null;
+            var bestScore = -1;
+            var tried = new List<string>();
             foreach (var way in ways)
             {
-                var after = Off(way.Item2.OfPoint(c));
-                if (after > 2) continue;
-                way.Item3();
-                _report.OthersTurned++;
-                _report.Debug.Add(head + $"не на месте ({now:0.#} мм листа) — {way.Item1}, осталось {after:0.#} мм");
-                return;
+                var dr = new List<double>();
+                var du = new List<double>();
+                for (var i = 0; i < ids.Count; i++)
+                {
+                    var d = want[i] - way.Item2.OfPoint(now[i]);
+                    dr.Add(d.DotProduct(r));
+                    du.Add(d.DotProduct(u));
+                }
+                double Median(List<double> v) => v.OrderBy(x => x).ElementAt(v.Count / 2);
+                var shift = r * Median(dr) + u * Median(du);
+                var score = 0;
+                for (var i = 0; i < ids.Count; i++)
+                    if (Len(want[i] - way.Item2.OfPoint(now[i]) - shift) <= 2) score++;
+                tried.Add($"{way.Item1} — {score} из {ids.Count}, сдвиг {Len(shift):0.#} мм");
+                if (score > bestScore)
+                {
+                    best = way;
+                    bestShift = shift;
+                    bestScore = score;
+                }
             }
-            // сечение как на листе: габарит не годится для сверки (линии обрыва — 425 мм листа от места при любом способе, прогон
-            // 01.12.2026 15:27) — по правилу вида: Revit поворачивает оформление вместе с видом (на разрезе «Фрагмент 16» так
-            // встали все 93), значит повернуть обратно и отразить поперёк высоты
-            if (_sheet && ways.Count > 1)
+            if (bestScore * 2 < ids.Count)
             {
-                var way = ways[ways.Count - 1];
-                way.Item3();
-                _report.OthersTurned++;
-                _report.Debug.Add(head + $"не на месте по габариту ({now:0.#} мм листа; способы: " +
-                                  string.Join(", ", ways.Select(w => Off(w.Item2.OfPoint(c)).ToString("0.#", CultureInfo.InvariantCulture))) +
-                                  $" мм) — по правилу вида: {way.Item1}");
+                _report.Debug.Add(head + $"не на месте {ids.Count}; способ не найден ({string.Join("; ", tried)}) — не трогаю");
                 return;
             }
-            _report.Debug.Add(head + $"не на месте ({now:0.#} мм листа), ни один способ не ставит на место — не трогаю");
+            best.Item3();
+            if (Len(bestShift) > 0.05) ElementTransformUtils.MoveElements(_doc, ids, bestShift);
+            _report.OthersTurned += ids.Count;
+            _report.Debug.Add(head + $"не на месте {ids.Count} — {best.Item1}" + (Len(bestShift) > 0.05 ? $" и сдвиг {Len(bestShift):0.#} мм листа" : "") +
+                              $", встало {bestScore} ({string.Join("; ", tried)})");
         }
 
         // ── вид на листе ──
