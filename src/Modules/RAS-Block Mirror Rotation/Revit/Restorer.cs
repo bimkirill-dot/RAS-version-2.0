@@ -29,6 +29,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         public int TagsMoved, Labels, Sections, SectionMarks, ViewportsInside, DimensionsBoth;
         // виды, развёрнутые обратно (смотрели с другой стороны), и «прочее» на них, отражённое обратно (01.12.2026)
         public int ViewsTurned, OthersTurned;
+        // размеры, которым возвращены тексты, стёртые Revit при отражении (01.12.2026)
+        public int DimensionTexts;
         // проверка листа (26.11.2026): налезаний, которых не было до отражения, — отодвинуто и осталось
         public int ClashesMoved, ClashesLeft, AnnotationFamilies;
         public List<ReportRow> Rows = new List<ReportRow>();
@@ -87,6 +89,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     progress?.Invoke(i);
                     _turn = TurnOf(state.Id);
                     _shift = _turn?.Shift;
+                    _sheet = _turn != null && _turn.Flat && state.Anchor != null && state.Right != null && state.Up != null;
                     Dependent(state, onSheets);
                     RestoreView(state);
                 }
@@ -100,6 +103,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 {
                     _turn = null;
                     _shift = null;
+                    _sheet = false;
                 }
             }
             Guard("линии разрезов на планах", () => Sections(snapshot));
@@ -266,16 +270,19 @@ namespace RASv2.BlockMirrorRotation.Revit
                     var pinned = Unpin(state);
                     // развёрнутый обратно вид: линии, области, узлы, стоящие зеркально, — обратно
                     if (_turn != null)
-                        foreach (var other in state.Others) One(view, other.Id, null, () => Unturn(view, other));
+                        foreach (var other in state.Others) One(view, other.Id, null, () => Unturn(view, state, other));
                     foreach (var d in state.Datums) One(view, d.Id, d.Name, () => Datum(view, state, d));
                     var heads = TagHeads(view, state);
-                    foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(tag, heads));
+                    foreach (var tag in state.Tags) One(view, tag.Id, null, () => Tag(view, state, tag, heads));
                     foreach (var text in state.Texts) One(view, text.Id, null, () => Text(view, state, text));
                     foreach (var spot in state.Spots) One(view, spot.Id, null, () => Spot(view, state, spot));
                     _kept.Clear();
                     SideVotes(view, state);
                     foreach (var dim in state.Dimensions) One(view, dim.Id, null, () => Dimension(view, state, dim));
-                    foreach (var tag in state.Tags) One(view, tag.Id, null, () => Clear(view, state, tag));
+                    foreach (var dim in state.Dimensions) One(view, dim.Id, null, () => LostTexts(view, dim));
+                    // как на листе марки и размеры стоят, как до отражения, — отодвигать нечего
+                    if (!_sheet)
+                        foreach (var tag in state.Tags) One(view, tag.Id, null, () => Clear(view, state, tag));
                     foreach (var other in state.Others) Other(view, state, other);
                     // вид на листе — последним: кружки и размеры меняют габариты вида, и Revit сдвигает видовой экран
                     // (13.11.2026: план Фм-1 на листе 5 ушёл за рамку — вид ставился первым, потом оси и размеры)
@@ -404,6 +411,17 @@ namespace RASv2.BlockMirrorRotation.Revit
         // вид, оформление которого восстанавливается сейчас: развёрнут ли он и на сколько переехала его плоскость (Map)
         private TurnInfo _turn;
         private XYZ _shift;
+
+        // развёрнутое обратно сечение сверху вниз: оформление — как на листе до отражения (Put)
+        private bool _sheet;
+
+        /// <summary>
+        /// Точка оформления (голова марки, текст, излом выноски, линия перестроенного размера): на развёрнутом обратно сечении
+        /// сверху вниз — как на листе до отражения (разработчик, 01.12.2026, лист 29, сечение 1-1: «как на снимке до» — по
+        /// правилу плана марки ушли вниз, размеры наверх, на заголовок «1 – 1»); иначе — отражённая. Острия выносок — на
+        /// элементы (Map).
+        /// </summary>
+        private XYZ Put(View view, ViewState state, XYZ p) => _sheet ? Keep(view, state, p) : Map(p);
 
         private TurnInfo TurnOf(ElementId id)
         {
@@ -572,40 +590,63 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         /// <summary>
         /// «Прочее» (линии, области, узлы, типовые аннотации) на развёрнутом обратно виде: Revit держит его вместе с видом, и
-        /// после разворота оно стоит, как стояло на отражённом листе, — зеркально. Если именно так (до 2 мм листа), — отразить
-        /// обратно (разрез — поперёк ширины через середину рамки, сечение — поворот на 180° там же): встаёт, как до отражения.
-        /// Уже на месте или не так — не трогать (Other покажет в итоге).
+        /// после разворота оно стоит, как стояло на отражённом листе. Разрез — зеркально поперёк ширины через середину рамки:
+        /// отразить обратно. Сечение сверху вниз — как на листе до отражения (01.12.2026, сечение 1-1 листа 29: скобки рядов
+        /// марок): отразить поперёк высоты через якорь вида (после поворота вида — сначала повернуть обратно). Способ — тот, после
+        /// которого середина встаёт на место (до 2 мм листа); уже на месте или ни один — не трогать (Other покажет в итоге).
         /// </summary>
-        private void Unturn(View view, OtherState s)
+        private void Unturn(View view, ViewState state, OtherState s)
         {
             var e = _doc.GetElement(s.Id);
-            var box = e?.get_BoundingBox(view);
-            if (box == null || s.Center == null) return;
+            var box = e == null ? null : Snapshot.BoxOf(e, view);
+            var was = s.Box != null ? (s.Box[0] + s.Box[1]) / 2 : s.Center;
+            if (box == null || was == null) return;
             var r = view.RightDirection;
             var u = view.UpDirection;
             var mm = 304.8 / Math.Max(1, view.Scale);
-            var expected = Map(s.Center);
+            var expected = _sheet ? Keep(view, state, was) : Map(was);
             double Off(XYZ p)
             {
                 var d = p - expected;
                 return Math.Sqrt(Math.Pow(d.DotProduct(r), 2) + Math.Pow(d.DotProduct(u), 2)) * mm;
             }
-            var c = (box.Min + box.Max) / 2;
+            var c = (box[0] + box[1]) / 2;
             var now = Off(c);
             if (now < 1) return;
-            var back = _turn.Flat ? Transform.CreateRotationAtPoint(XYZ.BasisZ, Math.PI, _turn.Center)
-                : Transform.CreateReflection(Plane.CreateByNormalAndOrigin(r, _turn.Center));
-            var after = Off(back.OfPoint(c));
-            var head = $"развёрнутый вид | {view.Name} | {RevitCompat.Value(s.Id)} | {s.What} | ";
-            if (after > 2)
+            var axis = Line.CreateBound(_turn.Center, _turn.Center + XYZ.BasisZ);
+            var turn = Transform.CreateRotationAtPoint(XYZ.BasisZ, Math.PI, _turn.Center);
+            var ids = new List<ElementId> { s.Id };
+            var ways = new List<Tuple<string, Transform, Action>>();
+            if (!_turn.Flat)
             {
-                _report.Debug.Add(head + $"не на месте ({now:0.#} мм листа), разворот не помог бы ({after:0.#} мм) — не трогаю");
+                var plane = Plane.CreateByNormalAndOrigin(r, _turn.Center);
+                ways.Add(Tuple.Create("отражён обратно", Transform.CreateReflection(plane),
+                                      (Action)(() => ElementTransformUtils.MirrorElements(_doc, ids, plane, false))));
+            }
+            else if (_sheet)
+            {
+                var plane = Plane.CreateByNormalAndOrigin(u, Map(state.Anchor));
+                var flip = Transform.CreateReflection(plane);
+                ways.Add(Tuple.Create("отражён поперёк высоты — как на листе", flip,
+                                      (Action)(() => ElementTransformUtils.MirrorElements(_doc, ids, plane, false))));
+                ways.Add(Tuple.Create("повёрнут обратно и отражён поперёк высоты — как на листе", flip.Multiply(turn), (Action)(() =>
+                {
+                    ElementTransformUtils.RotateElement(_doc, s.Id, axis, Math.PI);
+                    ElementTransformUtils.MirrorElements(_doc, ids, plane, false);
+                })));
+            }
+            else ways.Add(Tuple.Create("повёрнут обратно", turn, (Action)(() => ElementTransformUtils.RotateElement(_doc, s.Id, axis, Math.PI))));
+            var head = $"развёрнутый вид | {view.Name} | {RevitCompat.Value(s.Id)} | {s.What} | ";
+            foreach (var way in ways)
+            {
+                var after = Off(way.Item2.OfPoint(c));
+                if (after > 2) continue;
+                way.Item3();
+                _report.OthersTurned++;
+                _report.Debug.Add(head + $"не на месте ({now:0.#} мм листа) — {way.Item1}, осталось {after:0.#} мм");
                 return;
             }
-            if (_turn.Flat) ElementTransformUtils.RotateElement(_doc, s.Id, Line.CreateBound(_turn.Center, _turn.Center + XYZ.BasisZ), Math.PI);
-            else ElementTransformUtils.MirrorElements(_doc, new List<ElementId> { s.Id }, Plane.CreateByNormalAndOrigin(r, _turn.Center), false);
-            _report.OthersTurned++;
-            _report.Debug.Add(head + $"стоял зеркально ({now:0.#} мм листа от места) — " + (_turn.Flat ? "повёрнут" : "отражён") + " обратно");
+            _report.Debug.Add(head + $"не на месте ({now:0.#} мм листа), ни один способ не ставит на место — не трогаю");
         }
 
         // ── вид на листе ──
@@ -1286,7 +1327,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (row.Count < 2) continue;
                 foreach (var t in row) _rowOf[t.Id] = "ряд " + RevitCompat.Value(first.Id);
                 var center = new XYZ(row.Average(t => t.Head.X), row.Average(t => t.Head.Y), row.Average(t => t.Head.Z));
-                var c2 = Map(center);
+                var c2 = Put(view, state, center);
                 foreach (var t in row)
                 {
                     var d = t.Head - center;
@@ -1300,13 +1341,13 @@ namespace RASv2.BlockMirrorRotation.Revit
             return result;
         }
 
-        private void Tag(TagState s, Dictionary<ElementId, XYZ> heads)
+        private void Tag(View view, ViewState state, TagState s, Dictionary<ElementId, XYZ> heads)
         {
             var tag = _doc.GetElement(s.Id) as IndependentTag;
             if (tag == null) return;
             if (tag.TagOrientation != s.Orientation) tag.TagOrientation = s.Orientation;
             if (s.HasAngle && Math.Abs(tag.RotationAngle - s.Angle) > Eps) tag.RotationAngle = s.Angle;
-            tag.TagHeadPosition = heads.TryGetValue(s.Id, out var head) ? head : Map(s.Head);
+            tag.TagHeadPosition = heads.TryGetValue(s.Id, out var head) ? head : Put(view, state, s.Head);
             _tagHead[s.Id] = tag.TagHeadPosition;
             if (s.HasLeader && tag.HasLeader)
             {
@@ -1316,7 +1357,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     {
                         if (s.FreeEnd && s.Ends[i] != null && tag.LeaderEndCondition == LeaderEndCondition.Free)
                             tag.SetLeaderEnd(refs[i], Map(s.Ends[i]));
-                        if (s.Elbows[i] != null) tag.SetLeaderElbow(refs[i], Map(s.Elbows[i]));
+                        if (s.Elbows[i] != null) tag.SetLeaderElbow(refs[i], Put(view, state, s.Elbows[i]));
                     }
             }
             _report.Tags++;
@@ -1371,7 +1412,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 try { height = text.Height * Math.Max(1, view.Scale); }
                 catch (Autodesk.Revit.Exceptions.ApplicationException) { height = -s.RefU; }
                 var center = s.Coord + s.Base * s.RefB - s.Up * (height / 2);
-                var c2 = Map(center);
+                var c2 = Put(view, state, center);
                 var head = c2 + view.UpDirection * (height / 2);
                 var move = head - MidTop(view, text);
                 if (move.GetLength() > Eps) ElementTransformUtils.MoveElement(_doc, text.Id, move);
@@ -1411,13 +1452,13 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 var b = text.BaseDirection;
                 var u = text.UpDirection;
-                target = Map(s.Ref) - b * s.RefB - u * s.RefU;
+                target = Put(view, state, s.Ref) - b * s.RefB - u * s.RefU;
                 // где поставил бы прежний способ (верхним углом) — для разбора
                 var old = (Map(s.Coord) - target).GetLength() * mm;
                 _report.Debug.Add($"текст | {view.Name} | {RevitCompat.Value(s.Id)} | «{Short(text.Text)}» | опора — {s.RefWhat}" +
                                   (old > 0.2 ? $"; верхним углом встал бы в {old:0.#} мм листа отсюда" : ""));
             }
-            else target = Map(s.Coord);
+            else target = Put(view, state, s.Coord);
             var shift = target - text.Coord;
             if (shift.GetLength() > Eps) ElementTransformUtils.MoveElement(_doc, text.Id, shift);
             leaders = text.GetLeaders();
@@ -1425,7 +1466,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 for (var i = 0; i < leaders.Count; i++)
                 {
                     leaders[i].End = Map(s.Ends[i]);
-                    if (s.Elbows[i] != null) leaders[i].Elbow = Map(s.Elbows[i]);
+                    if (s.Elbows[i] != null) leaders[i].Elbow = Put(view, state, s.Elbows[i]);
                 }
             if (s.Shelf && s.Ref == null) Shelf(view, text, s);
             _report.Texts++;
@@ -1718,7 +1759,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Add(view, s.Id, name, why + " — не восстановлен: элементов, к которым он был привязан, почти не осталось");
                 return;
             }
-            var origin = Datums(refs, out var refsTotal) * 2 > refsTotal ? Keep(view, state, s.LinePoint ?? s.Origin) : Map(s.LinePoint ?? s.Origin);
+            var origin = Datums(refs, out var refsTotal) * 2 > refsTotal ? Keep(view, state, s.LinePoint ?? s.Origin) : Put(view, state, s.LinePoint ?? s.Origin);
             var direction = MapVector(s.Direction).Normalize();
             var line = Line.CreateBound(origin - direction, origin + direction);
             var type = _doc.GetElement(s.TypeId) as DimensionType;
@@ -1922,7 +1963,14 @@ namespace RASv2.BlockMirrorRotation.Revit
             // цепочки с одной стороны чертежа — заодно (25.11.2026, лист 16 Фм-1: из пяти вертикальных цепочек две остались, три
             // отразились — левая «50 / 100x13» пришла на оставшиеся слева «1400»): решение ряда — по большинству (SideVotes)
             var own = !(datums * 2 <= total && !both && !closer);
-            if (_sideKeep.TryGetValue(s.Id, out var rowKeep) && rowKeep != own)
+            if (_sheet)
+            {
+                // развёрнутое обратно сечение — всё как на листе до отражения (01.12.2026, сечение 1-1 листа 29)
+                if (!own) info += "; сечение развёрнуто обратно — как на листе";
+                own = true;
+                both = closer = false;
+            }
+            if (!_sheet && _sideKeep.TryGetValue(s.Id, out var rowKeep) && rowKeep != own)
             {
                 info += rowKeep ? "; ряд с этой стороны чертежа — как на листе (большинство)" : "; ряд с этой стороны чертежа отражён (большинство)";
                 own = rowKeep;
@@ -2790,6 +2838,76 @@ namespace RASv2.BlockMirrorRotation.Revit
             return right * -y + up * x;
         }
 
+        /// <summary>
+        /// Тексты сегментов размера, которые Revit стёр при отражении (01.12.2026, лист 29: «40 *» стали «40», «200х2» — «400»;
+        /// Revit: «Удален сегмент размера, содержащий переопределения»): замена значения, префикс, суффикс, над, под — из
+        /// оригинала, сегмент в паре по месту вдоль линии (до 1 мм листа) и с тем же значением; только пустые — заполненное не
+        /// трогается. Перестроенные размеры получают тексты при постройке (PairTexts).
+        /// </summary>
+        private void LostTexts(View view, DimensionState s)
+        {
+            if (!(_doc.GetElement(s.Id) is Dimension dim) || s.Texts.Count == 0) return;
+            bool Has(SegmentText t) => !string.IsNullOrEmpty(t.Override) || !string.IsNullOrEmpty(t.Prefix) || !string.IsNullOrEmpty(t.Suffix) ||
+                                       !string.IsNullOrEmpty(t.Above) || !string.IsNullOrEmpty(t.Below);
+            if (!s.Texts.Any(Has)) return;
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var restored = new List<string>();
+            void Fill(SegmentText t, Func<string> o, Action<string> setO, Func<string> pr, Action<string> setPr, Func<string> su, Action<string> setSu,
+                      Func<string> ab, Action<string> setAb, Func<string> be, Action<string> setBe)
+            {
+                var got = new List<string>();
+                void Set1(string want, Func<string> now, Action<string> set, string what)
+                {
+                    if (string.IsNullOrEmpty(want) || !string.IsNullOrEmpty(now())) return;
+                    try
+                    {
+                        set(want);
+                        got.Add(what + " «" + want + "»");
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException)
+                    {
+                        // Revit не принимает (например, замена значения у сегмента с другим типом) — без него
+                    }
+                }
+                Set1(t.Override, o, setO, "значение");
+                Set1(t.Prefix, pr, setPr, "префикс");
+                Set1(t.Suffix, su, setSu, "суффикс");
+                Set1(t.Above, ab, setAb, "над");
+                Set1(t.Below, be, setBe, "под");
+                if (got.Count > 0) restored.Add(string.Join(", ", got));
+            }
+            if (dim.NumberOfSegments == 0)
+            {
+                if (s.Texts.Count != 1 || !Has(s.Texts[0])) return;
+                if (s.Values.Count == 1 && dim.Value.HasValue && Math.Abs(dim.Value.Value - s.Values[0]) * 304.8 > 0.5) return;
+                var t = s.Texts[0];
+                Fill(t, () => dim.ValueOverride, v => dim.ValueOverride = v, () => dim.Prefix, v => dim.Prefix = v, () => dim.Suffix, v => dim.Suffix = v,
+                     () => dim.Above, v => dim.Above = v, () => dim.Below, v => dim.Below = v);
+            }
+            else
+            {
+                if (!(dim.Curve is Line line) || s.Texts.Any(t => t.Origin == null)) return;
+                var along = line.Direction;
+                var segs = new List<DimensionSegment>();
+                foreach (DimensionSegment seg in dim.Segments) segs.Add(seg);
+                var pairs = Pairs(segs.Select(g => g.Origin).ToList(), s.Texts.Select(t => Map(t.Origin)).ToList());
+                for (var i = 0; i < segs.Count; i++)
+                {
+                    var j = pairs[i];
+                    if (j < 0 || !Has(s.Texts[j])) continue;
+                    var seg = segs[i];
+                    if (Math.Abs((seg.Origin - Map(s.Texts[j].Origin)).DotProduct(along)) * mm > 1) continue;
+                    if (s.Values.Count == s.Texts.Count && seg.Value.HasValue && Math.Abs(seg.Value.Value - s.Values[j]) * 304.8 > 0.5) continue;
+                    Fill(s.Texts[j], () => seg.ValueOverride, v => seg.ValueOverride = v, () => seg.Prefix, v => seg.Prefix = v, () => seg.Suffix, v => seg.Suffix = v,
+                         () => seg.Above, v => seg.Above = v, () => seg.Below, v => seg.Below = v);
+                }
+            }
+            if (restored.Count == 0) return;
+            _report.DimensionTexts++;
+            _report.Debug.Add($"тексты размера | {view.Name} | {RevitCompat.Value(s.Id)} | {Mm(s.Values)} | Revit стёр при отражении — возвращены: " +
+                              string.Join("; ", restored));
+        }
+
         /// <summary>Тексты сегментов (замена значения, префикс, суффикс, над, под) — из оригинала, сегменты в парах по месту.</summary>
         private void PairTexts(Dimension created, DimensionState s)
         {
@@ -3225,6 +3343,14 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (box == null) return;
             var center = (box.Min + box.Max) / 2;
             var expected = Map(s.Center);
+            // развёрнутый обратно вид: середина — по габариту с его поворотом (у повёрнутых узлов Min/Max — в своих осях), место
+            // на листовом сечении — как на листе
+            if (_turn != null && Snapshot.BoxOf(e, view) is XYZ[] turned && (s.Box != null || s.Center != null))
+            {
+                center = (turned[0] + turned[1]) / 2;
+                var was = s.Box != null ? (s.Box[0] + s.Box[1]) / 2 : s.Center;
+                expected = _sheet ? Keep(view, state, was) : Map(was);
+            }
             // допуск — 1 мм на листе
             var tolerance = 0.001 * state.Scale / 0.3048;
             var off = center.DistanceTo(expected);
