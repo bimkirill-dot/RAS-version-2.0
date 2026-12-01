@@ -1318,6 +1318,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                 : null;
             var ways = new List<Tuple<string, Func<Curve>>>
             {
+                // своих концов на виде у оси нет — завести их, как «Распространить границы» Revit: с параллельного вида, где у
+                // оси они есть (прогон 16:35, лист 31: ни одну линию Revit не принял — «original one» на виде нет)
+                Tuple.Create("границы с параллельного вида", (Func<Curve>)(() => Propagated(view, datum))),
                 Tuple.Create("концы 2D, линия вида", (Func<Curve>)(() =>
                 {
                     datum.SetDatumExtentType(DatumEnds.End0, view, DatumExtentType.ViewSpecific);
@@ -1369,6 +1372,51 @@ namespace RASv2.BlockMirrorRotation.Revit
                               $"концы на листе {P(a)}…{P(b)}, начало вида {P(view.Origin)}, взгляд {P(view.ViewDirection)}, " +
                               $"область видимости оси {Id(datum.get_Parameter(BuiltInParameter.DATUM_VOLUME_OF_INTEREST)?.AsElementId())}, " +
                               $"вида {Id(view.get_Parameter(BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP)?.AsElementId())}");
+        }
+
+        // вид, с которого уже удалось перенести границы осей на этот вид (вид → источник)
+        private readonly Dictionary<ElementId, ElementId> _propagateFrom = new Dictionary<ElementId, ElementId>();
+
+        /// <summary>
+        /// Границы оси на виде, где у неё своих нет, — с параллельного вида, где у оси есть линия вида (DatumPlane.PropagateToViews,
+        /// как «Распространить границы»): после этого у оси на виде есть своя линия, концы ставятся по ней. Источник — сначала
+        /// тот, что подошёл прошлой оси этого вида, потом планы и сечения модели по порядку. Не нашлось — null.
+        /// </summary>
+        private Curve Propagated(View view, DatumPlane datum)
+        {
+            var sources = new List<ElementId>();
+            if (_propagateFrom.TryGetValue(view.Id, out var known)) sources.Add(known);
+            // планы — первыми (параллельны сечению сверху вниз), потом разрезы
+            foreach (var v in new FilteredElementCollector(_doc).OfClass(typeof(View)).Cast<View>()
+                         .Where(v => !v.IsTemplate && v.Id != view.Id && (v is ViewPlan || v is ViewSection)).OrderBy(v => v is ViewPlan ? 0 : 1))
+                if (!sources.Contains(v.Id)) sources.Add(v.Id);
+            // не дольше: до 40 видов, где у оси есть своя линия
+            var checkedViews = 0;
+            foreach (var id in sources)
+            {
+                if (!(_doc.GetElement(id) is View source)) continue;
+                if (checkedViews >= 40) break;
+                try
+                {
+                    var own = datum.GetCurvesInView(DatumExtentType.ViewSpecific, source).FirstOrDefault();
+                    if (own == null || !own.IsBound) continue;
+                    checkedViews++;
+                    var targets = datum.GetPropagationViews(source);
+                    if (targets == null || !targets.Contains(view.Id)) continue;
+                    datum.PropagateToViews(source, new HashSet<ElementId> { view.Id });
+                    _doc.Regenerate();
+                    var got = datum.GetCurvesInView(DatumExtentType.ViewSpecific, view).FirstOrDefault();
+                    if (got == null || !got.IsBound) continue;
+                    _propagateFrom[view.Id] = id;
+                    _report.Debug.Add($"ось | {view.Name} | «{datum.Name}» | границы перенесены с вида «{source.Name}»");
+                    return got;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // с этого вида не переносится — следующий
+                }
+            }
+            return null;
         }
 
         /// <summary>
