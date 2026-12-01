@@ -507,14 +507,30 @@ namespace RASv2.BlockMirrorRotation.Revit
             var by = "середине элементов с марками";
             if (hosts.Count > 0)
             {
-                var host = _doc.GetElement(hosts.OrderByDescending(kv => kv.Value).First().Key);
-                var hb = host == null ? null : Snapshot.BoxOf(host, view);
-                // габарит основы на виде — поперёк стены (вдоль «вверх» вида); стена длиннее вида — по габариту всё равно поперёк
-                if (hb != null && Math.Abs((hb[1] - hb[0]).DotProduct(up)) < (hi - lo) * 3 + 1)
+                // основа — самая узкая поперёк (вдоль «вверх» вида), что охватывает стержни: стена, а не плита, в которой
+                // заанкерены выпуски (лист 30: у 6 стержней основа — фундаментная плита 19,6 м, у 4 — стена 300 мм)
+                Element best = null;
+                double bestSpan = double.MaxValue, bestLo = 0, bestHi = 0;
+                foreach (var id in hosts.Keys)
                 {
-                    lo = Math.Min(hb[0].DotProduct(up), hb[1].DotProduct(up));
-                    hi = Math.Max(hb[0].DotProduct(up), hb[1].DotProduct(up));
-                    by = "середине основы стержней с марками (" + host.Category?.Name + ")";
+                    var host = _doc.GetElement(id);
+                    var hb = host == null ? null : Snapshot.BoxOf(host, view);
+                    if (hb == null) continue;
+                    double a = Math.Min(hb[0].DotProduct(up), hb[1].DotProduct(up)), b = Math.Max(hb[0].DotProduct(up), hb[1].DotProduct(up));
+                    if (a > lo + 1 / 304.8 || b < hi - 1 / 304.8) continue;
+                    if (b - a < bestSpan)
+                    {
+                        best = host;
+                        bestSpan = b - a;
+                        bestLo = a;
+                        bestHi = b;
+                    }
+                }
+                if (best != null && bestSpan < (hi - lo) * 3 + 1)
+                {
+                    lo = bestLo;
+                    hi = bestHi;
+                    by = "середине основы стержней с марками (" + best.Category?.Name + ")";
                 }
             }
             // по высоте вида: середина марок сейчас (отражённая) от отражённого якоря; до отражения — с другим знаком
@@ -2289,6 +2305,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
             var refs = new ReferenceArray();
             var lost = 0;
+            var unread = new List<string>();
             foreach (var r in s.References)
             {
                 try
@@ -2298,6 +2315,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 catch (Autodesk.Revit.Exceptions.ApplicationException)
                 {
                     lost++;
+                    unread.Add(r);
                 }
             }
             if (refs.Size < 2)
@@ -2309,16 +2327,55 @@ namespace RASv2.BlockMirrorRotation.Revit
             var direction = MapVector(s.Direction).Normalize();
             var line = Line.CreateBound(origin - direction, origin + direction);
             var type = _doc.GetElement(s.TypeId) as DimensionType;
-            var created = Create(view, line, refs, type);
-            if (created != null && created.References.Size < refs.Size)
+            var built = "";
+            var created = Build(view, line, ref refs, type, ref built, s.Values);
+            // ссылки, которых после отражения нет (лист 23: грань стержня набора с другим номером), — соседние варианты,
+            // если встают на место из «до»
+            foreach (var u in unread)
             {
-                // Revit не взял ссылки осей и уровней — линиями на виде (DatumLine), и ещё раз
-                var again = Datums(view, refs, created, out var renewedDatums);
-                if (renewedDatums > 0)
+                if (created == null) break;
+                var tried = 0;
+                var lostBefore = lost;
+                foreach (var c in StringCandidates(u).Take(120))
+                {
+                    Reference cr;
+                    try { cr = Reference.ParseFromStableRepresentation(_doc, c); }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
+                    catch (ArgumentException) { continue; }
+                    tried++;
+                    var trial = new ReferenceArray();
+                    foreach (Reference r in refs) trial.Append(r);
+                    trial.Append(cr);
+                    Dimension next;
+                    try { next = Create(view, line, trial, type); }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
+                    if (next == null) continue;
+                    if (next.References.Size <= created.References.Size ||
+                        Score(Values(next), s.Values) <= Score(Values(created), s.Values) || Zeros(next) > Zeros(s.Values))
+                    {
+                        _doc.Delete(next.Id);
+                        continue;
+                    }
+                    _doc.Delete(created.Id);
+                    created = next;
+                    refs = trial;
+                    lost--;
+                    built += "; не найденная ссылка заменена соседней";
+                    break;
+                }
+                if (lost == lostBefore)
+                    _report.Debug.Add($"размер | {view.Name} | {RevitCompat.Value(s.Id)} | ссылка не прочитана: {u}; вариантов прочитано {tried}");
+            }
+            if (created != null && lost == 0 && !SameValues(created, s))
+            {
+                var fixedRefs = Remeasure(view, line, created, s, out var measured);
+                _report.Debug.Add($"размер | {view.Name} | {RevitCompat.Value(s.Id)} | перестроен{built}: {measured}" +
+                                  $" (ссылок {refs.Size} → {created.References.Size}{Lost(refs, created)})");
+                if (fixedRefs != null)
                 {
                     _doc.Delete(created.Id);
-                    created = Create(view, line, again, type);
-                    refs = again;
+                    created = Build(view, line, ref fixedRefs, type, ref built, s.Values);
+                    refs = fixedRefs;
                 }
             }
             if (created != null && Zeros(created) > Zeros(s.Values))
@@ -3190,17 +3247,17 @@ namespace RASv2.BlockMirrorRotation.Revit
                 {
                     st.Start();
                     var o = line.Origin;
-                    var created = Create(view, Line.CreateBound(o - d, o + d), refs, dim.DimensionType);
-                    if (created != null && created.References.Size < refs.Size)
+                    // Revit не взял ссылку (25.11.2026, лист 14: 64 → 63, без «200» у оси) — Build берёт её заново
+                    var created = Build(view, Line.CreateBound(o - d, o + d), ref refs, dim.DimensionType, ref how, s.Values);
+                    if (created != null && !SameValues(created, s))
                     {
-                        // Revit не взял ссылку (25.11.2026, лист 14: 64 → 63, без «200» у оси) — ссылки осей, уровней и опорных
-                        // плоскостей, которых нет в новом размере, — заново с самих элементов, и ещё раз
-                        var again = Datums(view, refs, created, out var renewed);
-                        if (renewed > 0)
+                        var fixedRefs = Remeasure(view, Line.CreateBound(o - d, o + d), created, s, out var measured);
+                        how += "; " + measured;
+                        if (fixedRefs != null)
                         {
                             _doc.Delete(created.Id);
-                            created = Create(view, Line.CreateBound(o - d, o + d), again, dim.DimensionType);
-                            refs = again;
+                            created = Build(view, Line.CreateBound(o - d, o + d), ref fixedRefs, dim.DimensionType, ref how, s.Values);
+                            refs = fixedRefs;
                         }
                     }
                     if (created == null || !SameValues(created, s))
@@ -3508,14 +3565,84 @@ namespace RASv2.BlockMirrorRotation.Revit
         }
 
         /// <summary>
+        /// Новый размер по ссылкам; Revit не взял часть ссылок или не построил вовсе («Invalid number of references» — ось с
+        /// гранью стержня, лист 27) — ссылки осей и уровней заново (с элемента, затем линией на виде; проверено мостом
+        /// 01.12.2026: на одних видах берётся одна, на других — другая), затем у прочих потерянных — соседние варианты
+        /// (<see cref="CandidateRefs"/>). Вариант оставляется, только если взято больше ссылок. refs — ссылки построенного.
+        /// </summary>
+        private Dimension Build(View view, Line line, ref ReferenceArray refs, DimensionType type, ref string how,
+                                IList<double> before = null)
+        {
+            Dimension TryCreate(ReferenceArray r)
+            {
+                try { return Create(view, line, r, type); }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { return null; }
+            }
+            int Missing(Dimension c, ReferenceArray r) => c == null ? int.MaxValue : r.Size - c.References.Size;
+            var created = TryCreate(refs);
+            foreach (var useLine in new[] { false, true })
+            {
+                if (Missing(created, refs) <= 0) break;
+                var again = Datums(view, refs, created, out var renewed, useLine);
+                if (renewed == 0) continue;
+                var next = TryCreate(again);
+                if (next == null) continue;
+                if (Missing(next, again) >= Missing(created, refs))
+                {
+                    _doc.Delete(next.Id);
+                    continue;
+                }
+                if (created != null) _doc.Delete(created.Id);
+                created = next;
+                refs = again;
+                if (useLine) how += "; оси — линиями на виде";
+            }
+            if (created == null || Missing(created, refs) <= 0) return created;
+            // прочие потерянные ссылки — соседние варианты (не больше 60 на ссылку)
+            var kept = new HashSet<string>();
+            foreach (Reference r in created.References) kept.Add(r.ConvertToStableRepresentation(_doc));
+            var list = new List<Reference>();
+            foreach (Reference r in refs) list.Add(r);
+            var swapped = 0;
+            for (var i = 0; i < list.Count && Missing(created, refs) > 0; i++)
+            {
+                if (kept.Contains(list[i].ConvertToStableRepresentation(_doc))) continue;
+                if (_doc.GetElement(list[i].ElementId) is DatumPlane) continue;
+                foreach (var c in CandidateRefs(view, list[i]).Take(60))
+                {
+                    var trial = new ReferenceArray();
+                    for (var j = 0; j < list.Count; j++) trial.Append(j == i ? c : list[j]);
+                    var next = TryCreate(trial);
+                    if (next == null) continue;
+                    if (Missing(next, trial) >= Missing(created, refs) ||
+                        before != null && (Score(Values(next), before) <= Score(Values(created), before) ||
+                                           Zeros(next) > Zeros(before)))
+                    {
+                        _doc.Delete(next.Id);
+                        continue;
+                    }
+                    _doc.Delete(created.Id);
+                    created = next;
+                    refs = trial;
+                    list[i] = c;
+                    swapped++;
+                    break;
+                }
+            }
+            if (swapped > 0) how += $"; не взятые Revit ссылки заменены соседними: {swapped}";
+            return created;
+        }
+
+        /// <summary>
         /// Те же ссылки, но не взятые Revit в новый размер ссылки осей, уровней и опорных плоскостей — заново с самих элементов
         /// (ось — Reference(ось), уровень и опорная плоскость — их плоскость); renewed — сколько заменено.
         /// </summary>
-        private ReferenceArray Datums(View view, ReferenceArray refs, Dimension created, out int renewed)
+        private ReferenceArray Datums(View view, ReferenceArray refs, Dimension created, out int renewed, bool line = false)
         {
             renewed = 0;
             var kept = new HashSet<string>();
-            foreach (Reference r in created.References) kept.Add(r.ConvertToStableRepresentation(_doc));
+            if (created != null)
+                foreach (Reference r in created.References) kept.Add(r.ConvertToStableRepresentation(_doc));
             var result = new ReferenceArray();
             foreach (Reference r in refs)
             {
@@ -3526,7 +3653,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // ось и уровень — линией на этом виде: Revit берёт в новый размер только её (проверено мостом 01.12.2026,
                     // лист 20: ссылки размера на оси, Reference(ось) и линия оси в модели — «Invalid number of references», три оси
                     // терялись, и размер «42 / 108» не перестраивался)
-                    if (e is Grid || e is Level) fresh = DatumLine(view, e);
+                    if (line && (e is Grid || e is Level)) fresh = DatumLine(view, e);
                     if (fresh == null && e is Grid grid) fresh = new Reference(grid);
                     else if (fresh == null && e is Level level) fresh = level.GetPlaneReference();
                     else if (e is ReferencePlane plane) fresh = plane.GetReference();
@@ -3540,6 +3667,266 @@ namespace RASv2.BlockMirrorRotation.Revit
                 result.Append(r);
             }
             return result;
+        }
+
+        /// <summary>
+        /// Ссылки нового размера, чья граница встала не туда (значения не как до отражения), — соседний вариант той же ссылки
+        /// (грань стержня, грань или край стены), который встаёт на нужное место; место — замером временным размером от верной
+        /// ссылки (проверено мостом 01.12.2026: лист 20 — у размера «42 / 108 … 39» после перестройки последняя граница на краю
+        /// стены «CUT_EDGE/3» стояла на 14,9 м, листы 27, 19, 25 — грани стержней). Границы сравниваются со всеми сдвигами и в
+        /// обоих порядках цепочки; неверных — не больше половины. Не нашлось — null, how — почему.
+        /// </summary>
+        private ReferenceArray Remeasure(View view, Line line, Dimension created, DimensionState s, out string how)
+        {
+            var refs = new List<Reference>();
+            foreach (Reference r in created.References) refs.Add(r);
+            var vals = Values(created);
+            if (refs.Count != vals.Count + 1 || s.Values.Count != vals.Count)
+            {
+                how = $"замером — нет: сегментов {vals.Count}, было {s.Values.Count}";
+                return null;
+            }
+            List<double> Cum(IList<double> v)
+            {
+                var c = new List<double> { 0 };
+                foreach (var x in v) c.Add(c[c.Count - 1] + x);
+                return c;
+            }
+            var p = Cum(vals);
+            // выравнивания цепочки «до» с нынешней: порядок, сдвиг; неверных границ — не больше половины, от лучшего
+            var ways = new List<(int Bad, List<double> W, List<int> Good)>();
+            foreach (var order in new[] { s.Values.ToList(), Enumerable.Reverse(s.Values).ToList() })
+            {
+                var w = Cum(order);
+                for (var k = 0; k < p.Count; k++)
+                {
+                    var shift = p[k] - w[k];
+                    var good = Enumerable.Range(0, p.Count).Where(i => Math.Abs(p[i] - w[i] - shift) <= Tol).ToList();
+                    var bad = p.Count - good.Count;
+                    if (bad == 0)
+                    {
+                        how = "замером — не нужно: значения как до";
+                        return null;
+                    }
+                    if (bad * 2 <= p.Count && !ways.Any(x => x.Good.SequenceEqual(good) && x.W.SequenceEqual(w)))
+                        ways.Add((bad, w, good));
+                }
+            }
+            if (p.Count == 2)
+            {
+                // один сегмент (лист 25: «220» от линии детализации до грани стержня) — верна ссылка не на стержень
+                ways.Clear();
+                var good = Enumerable.Range(0, 2).Where(i => !(_doc.GetElement(refs[i].ElementId) is Autodesk.Revit.DB.Structure.Rebar)).ToList();
+                if (good.Count == 1) ways.Add((1, new List<double> { 0, s.Values[0] }, good));
+            }
+            if (ways.Count == 0)
+            {
+                how = $"замером — нет: неверных границ больше половины из {p.Count}";
+                return null;
+            }
+            var why = "";
+            foreach (var way in ways.OrderBy(x => x.Bad).Take(6))
+            {
+                // опора замера — верная ссылка не на ось и не на уровень (их Revit в размер из двух ссылок не берёт)
+                var anchor = way.Good.Where(i => !(_doc.GetElement(refs[i].ElementId) is DatumPlane)).DefaultIfEmpty(way.Good[0]).First();
+                var result = new ReferenceArray();
+                var fixedN = 0;
+                for (var i = 0; i < refs.Count && result != null; i++)
+                {
+                    if (way.Good.Contains(i))
+                    {
+                        result.Append(refs[i]);
+                        continue;
+                    }
+                    var want = Math.Abs(way.W[i] - way.W[anchor]);
+                    Reference chosen = null;
+                    foreach (var cr in CandidateRefs(view, refs[i]).Take(200))
+                    {
+                        var dist = Distance(view, line, refs[anchor], cr);
+                        if (dist.HasValue && Math.Abs(dist.Value - want) <= Tol)
+                        {
+                            chosen = cr;
+                            break;
+                        }
+                    }
+                    if (chosen == null)
+                    {
+                        why = $"для границы {i + 1} из {refs.Count} подходящей ссылки не нашлось";
+                        result = null;
+                        break;
+                    }
+                    result.Append(chosen);
+                    fixedN++;
+                }
+                if (result == null) continue;
+                how = $"замером исправлено ссылок {fixedN}";
+                return result;
+            }
+            how = "замером — нет: " + why;
+            return null;
+        }
+
+        /// <summary>
+        /// Сколько границ размера совпадает с границами «до» (при лучшем порядке и сдвиге) — чтобы принять замену ссылки,
+        /// только если она встала на место из «до».
+        /// </summary>
+        private static int Score(IList<double> vals, IList<double> before)
+        {
+            List<double> Cum(IEnumerable<double> v)
+            {
+                var c = new List<double> { 0 };
+                foreach (var x in v) c.Add(c[c.Count - 1] + x);
+                return c;
+            }
+            var p = Cum(vals);
+            var best = 0;
+            foreach (var w in new[] { Cum(before), Cum(before.Reverse()) })
+                foreach (var a in p)
+                    foreach (var b in w)
+                    {
+                        // каждая граница «до» — не больше одного раза (замена на уже занятое место — нулевой сегмент, лист 37)
+                        var shift = a - b;
+                        var n = w.Count(y => p.Any(x => Math.Abs(x - y - shift) <= Tol));
+                        if (n > best) best = n;
+                    }
+            return best;
+        }
+
+        /// <summary>Расстояние вдоль линии между двумя ссылками — временным размером (откатывается); не построился — null.</summary>
+        private double? Distance(View view, Line line, Reference a, Reference b)
+        {
+            using (var st = new SubTransaction(_doc))
+            {
+                try
+                {
+                    st.Start();
+                    var ra = new ReferenceArray();
+                    ra.Append(a);
+                    ra.Append(b);
+                    var t = _doc.Create.NewDimension(view, line, ra);
+                    var v = t?.Value;
+                    st.RollBack();
+                    return v;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                    return null;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Варианты ссылки для замера: по её записи (<see cref="Candidates"/>), затем все грани и рёбра её элемента из
+        /// геометрии на виде и модели (лист 20: край сечения стены «10:CUT_EDGE/3» — на 14,9 м, грань «10:SURFACE» — на месте).
+        /// </summary>
+        private IEnumerable<Reference> CandidateRefs(View view, Reference r)
+        {
+            var seen = new HashSet<string>();
+            foreach (var c in StringCandidates(r.ConvertToStableRepresentation(_doc)))
+            {
+                Reference cr = null;
+                try { cr = Reference.ParseFromStableRepresentation(_doc, c); }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                catch (ArgumentException) { }
+                if (cr != null && seen.Add(c)) yield return cr;
+            }
+            var e = _doc.GetElement(r.ElementId);
+            if (e == null || e is DatumPlane) yield break;
+            foreach (var withView in new[] { true, false })
+            {
+                var found = new List<Reference>();
+                try
+                {
+                    var opt = new Options { ComputeReferences = true, IncludeNonVisibleObjects = true };
+                    if (withView) opt.View = view;
+                    GeometryRefs(e.get_Geometry(opt), found);
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                foreach (var g in found)
+                {
+                    string st;
+                    try { st = g.ConvertToStableRepresentation(_doc); }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
+                    if (seen.Add(st)) yield return g;
+                }
+            }
+        }
+
+        private static readonly Regex BarRef = new Regex(@"^(.*:)(2\d{6})(:\d{7})$");
+
+        /// <summary>Варианты ссылки по её записи (<see cref="Candidates"/>) и те же грани других стержней набора.</summary>
+        private IEnumerable<string> StringCandidates(string stable)
+        {
+            var seen = new HashSet<string>();
+            foreach (var c in Candidates(stable))
+                if (seen.Add(c)) yield return c;
+            var bar = BarRef.Match(stable);
+            if (!bar.Success) yield break;
+            var colon = stable.IndexOf(':');
+            Element e = null;
+            try { e = colon > 0 ? _doc.GetElement(stable.Substring(0, colon)) : null; }
+            catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+            var n = e is Autodesk.Revit.DB.Structure.Rebar set ? set.NumberOfBarPositions : 0;
+            var face = bar.Groups[3].Value;
+            var faces = new[] { face, OtherFace("x" + face)?.Substring(1) }.Where(f => f != null).Distinct().ToList();
+            for (var b = 0; b < Math.Min(n, 60); b++)
+                foreach (var f in faces)
+                {
+                    var c = bar.Groups[1].Value + (2000000 + b).ToString(CultureInfo.InvariantCulture) + f;
+                    if (seen.Add(c)) yield return c;
+                }
+        }
+
+        private static void GeometryRefs(GeometryElement geo, List<Reference> found)
+        {
+            if (geo == null) return;
+            foreach (var o in geo)
+            {
+                if (o is GeometryInstance gi) GeometryRefs(gi.GetInstanceGeometry(), found);
+                else if (o is Solid so)
+                {
+                    foreach (Face f in so.Faces)
+                        if (f.Reference != null) found.Add(f.Reference);
+                    foreach (Edge ed in so.Edges)
+                        if (ed.Reference != null) found.Add(ed.Reference);
+                }
+                else if (o is Curve c && c.Reference != null) found.Add(c.Reference);
+            }
+        }
+
+        private static readonly Regex CutEdgeFace = new Regex(@"^(.*:)(\d+)(:CUT_EDGE/\d+.*)$");
+        private static readonly Regex SurfaceRef = new Regex(@"^(.*:)(\d+)(:SURFACE)$");
+        private static readonly Regex LinearRef = new Regex(@"^(.*:)(\d+)(:LINEAR)$");
+        private static readonly Regex CutEdgeRef = new Regex(@"^(.*:\d+:CUT_EDGE/)(\d+)(.*)$");
+
+        /// <summary>Соседние варианты ссылки: грани стержня (все коды и участки), грани, рёбра и края элемента по номеру.</summary>
+        private static IEnumerable<string> Candidates(string stable)
+        {
+            var seen = new HashSet<string> { stable };
+            IEnumerable<string> All()
+            {
+                var other = OtherFace(stable);
+                if (other != null) yield return other;
+                // край сечения грани — сама грань (листы 20, 27, 29: «k:CUT_EDGE/n» вставал на другое ребро)
+                var ce = CutEdgeFace.Match(stable);
+                if (ce.Success) yield return ce.Groups[1].Value + ce.Groups[2].Value + ":SURFACE";
+                foreach (var v in Variants(stable)) yield return v;
+                var m = RebarFace.Match(stable);
+                if (m.Success)
+                    for (var code = 0; code <= 12; code++)
+                        foreach (var tail in new[] { m.Groups[2].Value, "000", "001", "002", "003" })
+                            yield return stable.Substring(0, m.Index) + ":11" + code.ToString("00", CultureInfo.InvariantCulture) + tail;
+                foreach (var rx in new[] { CutEdgeRef, SurfaceRef, LinearRef })
+                {
+                    var mm = rx.Match(stable);
+                    if (!mm.Success) continue;
+                    for (var n = 0; n <= 40; n++)
+                        yield return mm.Groups[1].Value + n.ToString(CultureInfo.InvariantCulture) + mm.Groups[3].Value;
+                }
+            }
+            foreach (var c in All())
+                if (seen.Add(c)) yield return c;
         }
 
         /// <summary>Ссылка на ось или уровень — их линией на виде (геометрия на виде с ссылками); нет — null.</summary>

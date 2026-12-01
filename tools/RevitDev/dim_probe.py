@@ -43,8 +43,8 @@ g.Start()
 try:
     t = Transaction(doc, 'probe')
     t.Start()
-    anchor = None
-    for k in range(len(refs)):
+    anchor = refs[int(args['a'])] if 'a' in args else None
+    for k in range(len(refs)) if anchor is None else []:
         if all(measure(refs[k], refs[j]) is not None for j in range(len(refs)) if j != k and j < 4 and not rx.search(stables[j])):
             anchor = refs[k]
             out.append('anchor ' + str(k))
@@ -57,16 +57,22 @@ try:
             continue
         cur = measure(anchor, refs[i])
         cands = []
-        for code in range(0, 13):
-            for tail in sorted(set([m.group(2), '000', '001', '002', '003'])):
-                c = s[:m.start()] + ':11{0:02d}{1}'.format(code, tail)
+        head = s[:m.start()]
+        heads = [head]
+        mb = re.search(r':(\d+)$', head)
+        if mb and 'bars' in args:
+            heads = [head[:mb.start()] + ':' + str(2000000 + b) for b in range(int(args['bars']))]
+        for code, tail, h in [(c_, t_, h_) for h_ in heads for c_ in range(0, 13) for t_ in sorted(set([m.group(2), '000']))]:
+            if True:
+                c = h + ':11{0:02d}{1}'.format(code, tail)
                 try:
                     cr = Reference.ParseFromStableRepresentation(doc, c)
                 except Exception:
                     continue
                 v = measure(anchor, cr)
                 if v is not None:
-                    cands.append('{0:02d}{1}={2:.1f}'.format(code, tail, v))
+                    if v > 0:
+                        cands.append('{0}:{1:02d}{2}={3:.1f}'.format(h.rsplit(':', 1)[-1], code, tail, v))
         out.append('ref {0} now {1} | variants: {2}'.format(i, '{0:.1f}'.format(cur) if cur is not None else '?', ', '.join(cands)))
     t.RollBack()
 finally:
