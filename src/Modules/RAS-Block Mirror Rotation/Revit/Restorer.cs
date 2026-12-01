@@ -406,6 +406,8 @@ namespace RASv2.BlockMirrorRotation.Revit
             public XYZ Center, Shift;
             // начало вида до поворота: на сечении сверху вниз «прочее» Revit сдвигает вместе с началом вида (UnturnAll)
             public XYZ Origin0;
+            // значок отражён (разрез вдоль оси отражения), а не повёрнут: «отразить значок обратно» на планах не нужно
+            public bool Mirrored;
             // сечение сверху вниз (взгляд вертикальный) — поворот в своей плоскости; иначе — разрез смотрит с прежней стороны
             public bool Flat;
         }
@@ -582,6 +584,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (viewers.TryGetValue(view.Name, out var list))
                 viewer = list.FirstOrDefault(e => RevitCompat.Value(e.Id) == RevitCompat.Value(view.Id) - 1) ?? list.FirstOrDefault();
             string how = null;
+            var mirrored = false;
             var why = new List<string>();
             var errors = new List<string>();
             using (var t = new Transaction(_doc, "RAS: развернуть вид «" + view.Name + "»"))
@@ -609,28 +612,35 @@ namespace RASv2.BlockMirrorRotation.Revit
                     }
                 }
                 if (pinnedDatums > 0) why.Add($"откреплено осей и уровней {pinnedDatums}");
-                // 0) разрез — вокруг своей линии: значок на других видах остаётся на месте (01.12.2026, лист 23: значки разрезов
-                // а–д на плане уезжали на глубину вида, 13 мм). Только если в разрез попадают те же элементы модели (не меньше 95 %),
-                // что до разворота: линия у края стены — за ней пусто, тогда — вокруг середины рамки (ниже)
+                // 0) разрез вдоль оси отражения — значок отразить плоскостью, в которой лежит линия разреза (проверено мостом в
+                // Revit 01.12.2026, лист 23): взгляд и «вправо» — как до отражения, а концы линии на других видах — на своих
+                // местах. Поворот на 180° менял концы местами — линия разреза б-б вытянута за рамку на 4,7 м с одной стороны и на
+                // 0,6 м с другой, значки а–д на плане уходили к стене. Через саму линию — если в разрез попадают те же элементы
+                // модели (не меньше 95 %); иначе — через середину рамки (тот же кусок модели, линия — по другую сторону рамки)
                 if (!flat && viewer != null)
                 {
                     var nn = view.ViewDirection;
-                    var pivot = center + nn * (origin - center).DotProduct(nn);
+                    var onLine = center + nn * (origin - center).DotProduct(nn);
                     var seen = Visible(view);
-                    how = TryTurn(view, state, center, size, why, "значок повёрнут вокруг линии разреза", () =>
+                    var ids = new List<ElementId> { viewer.Id };
+                    void Flip(XYZ at)
                     {
                         var pinned = viewer.Pinned;
                         if (pinned) viewer.Pinned = false;
-                        ElementTransformUtils.RotateElement(_doc, viewer.Id, Line.CreateBound(pivot, pivot + XYZ.BasisZ), Math.PI);
+                        ElementTransformUtils.MirrorElements(_doc, ids, Plane.CreateByNormalAndOrigin(nn, at), false);
                         if (pinned && _doc.GetElement(viewer.Id) is Element again) again.Pinned = true;
-                    }, false, () =>
+                    }
+                    how = TryTurn(view, state, center, size, why, "значок отражён через линию разреза", () => Flip(onLine), false, () =>
                     {
                         var now = Visible(view);
                         var kept = seen.Count(now.Contains);
                         if (seen.Count > 0 && kept >= seen.Count * 0.95) return true;
-                        why.Add($"вокруг линии — в разрезе осталось элементов {kept} из {seen.Count}");
+                        why.Add($"через линию — в разрезе осталось элементов {kept} из {seen.Count}");
                         return false;
                     });
+                    if (how == null)
+                        how = TryTurn(view, state, center, size, why, "значок отражён через середину рамки", () => Flip(center));
+                    if (how != null) mirrored = true;
                 }
                 // 1) значок вида — на 180° вокруг вертикали через середину рамки
                 if (how == null && viewer != null)
@@ -665,7 +675,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
             var n = view.ViewDirection;
             var shift = flat ? XYZ.Zero : n * (view.Origin - origin).DotProduct(n);
-            _turned[view.Id] = new TurnInfo { Center = center, Shift = shift, Flat = flat, Origin0 = origin };
+            _turned[view.Id] = new TurnInfo { Center = center, Shift = shift, Flat = flat, Origin0 = origin, Mirrored = mirrored };
             _report.ViewsTurned++;
             _report.Debug.Add(head + before + (why.Count > 0 ? " | " + string.Join("; ", why) : "") + $" → вправо {P(view.RightDirection)}, вверх {P(view.UpDirection)}, взгляд {P(view.ViewDirection)} | {how}; " +
                               (flat ? "сечение — в своей плоскости" : $"плоскость вида переехала на {shift.GetLength() * 304.8:0} мм (глубина рамки " +
@@ -1067,6 +1077,13 @@ namespace RASv2.BlockMirrorRotation.Revit
                         var plans = where[section.Id];
                         var viewer = viewerOf[section.Id];
                         var name = section.Name;
+                        // значок, отражённый при развороте (TurnInfo.Mirrored), уже не зеркальный — второе отражение поменяло бы концы
+                        // линии местами (лист 23)
+                        if (_turned.TryGetValue(section.Id, out var turnedInfo) && turnedInfo.Mirrored)
+                        {
+                            _report.Debug.Add($"разрез | {name} | значок отражён при развороте — не трогаю");
+                            continue;
+                        }
                         One(plans[0].Key, viewer.Id, "значок разреза «" + name + "»", () => Unmirror(plans[0].Key, viewer, section));
                         // развёрнутый обратно разрез смотрит на тот же кусок модели, длина линии — прежняя (TurnViews)
                         if (_turned.ContainsKey(section.Id))
