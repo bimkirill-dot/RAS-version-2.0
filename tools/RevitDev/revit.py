@@ -11,8 +11,8 @@ import os
 import sys
 import urllib.request
 
-PORT = int(os.environ.get("RAS_DEV_PORT", "48884"))
-BASE = f"http://127.0.0.1:{PORT}/ras-dev"
+PORT = int(os.environ.get("RAS_DEV_PORT", "48890"))
+BASE = f"http://127.0.0.1:{PORT}"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 

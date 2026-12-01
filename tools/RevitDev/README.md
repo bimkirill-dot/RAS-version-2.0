@@ -1,18 +1,22 @@
 # Мост Claude Code ↔ Revit (только компьютер ведущего разработчика)
 
-Не часть плагина: в сборку и выпуск не входит, в RASv2 ничего не меняет. Расширение pyRevit `RASDev.extension` открывает в Revit
-сервер команд pyRevit Routes (`http://<компьютер>:48884/ras-dev/...`); Claude Code вызывает его через `revit.py`.
+Не часть плагина: в сборку и выпуск не входит, в RASv2 ничего не меняет. Расширение pyRevit `RASDev.extension` при запуске
+Revit открывает свой маленький сервер на `127.0.0.1:48890` (только этот компьютер); Claude Code вызывает его через `revit.py`.
 
 ## Включить (один раз)
 
 1. Расширение — ссылкой (junction) в стандартной папке pyRevit: `%AppData%\pyRevit\Extensions\RASDev.extension` →
    `tools\RevitDev\RASDev.extension` (PowerShell: `New-Item -ItemType Junction -Path "$env:APPDATA\pyRevit\Extensions\RASDev.extension"
    -Target "D:\Code\RAS_v_2.0\tools\RevitDev\RASDev.extension"`). Путь в «Custom Extension Directories» pyRevit при закрытии Revit
-   затирает (01.12.2026). В `%AppData%\pyRevit\pyRevit_config.ini` — `[routes] enabled = true` (pyRevit → Settings → Routes);
-   прежние настройки — `pyRevit_config.ini.до-RASDev` рядом. pyRevit загружает только расширения с кнопкой — поэтому вкладка
-   «RAS Dev» с кнопкой «Мост» (показывает, работает ли мост).
-2. Перезапустить Revit (правка `startup.py` — тоже перезапуск или «Reload» pyRevit; `restore.py` и сборка модуля — без).
+   затирает (01.12.2026). pyRevit загружает только расширения с кнопкой — поэтому вкладка «RAS Dev» с кнопкой «Мост»
+   (показывает, работает ли мост).
+2. Перезапустить Revit или pyRevit → «Reload» (правка `startup.py` — тоже; `restore.py` и сборка модуля — без).
 3. `python tools/RevitDev/revit.py status` — должен ответить версией Revit и открытым документом.
+
+**Сервер pyRevit Routes не использовать:** 01.12.2026 он уронил Revit — при ошибке в своём фоновом потоке печатает в окно
+вывода pyRevit, а окно из фонового потока создать нельзя (журнал Revit: «вызывающий поток должен быть STA»). В
+`pyRevit_config.ini` — `[routes] enabled = false`. Свой сервер в фоновом потоке ничего не печатает: ошибки — в
+`%LocalAppData%\RAS_v_2.0\dev\bridge.log`; код выполняется в Revit внешним событием (ExternalEvent).
 
 ## Что умеет
 
@@ -25,6 +29,6 @@
 
 ## Безопасность
 
-- `/exec` выполняет код только с ключом из `%LocalAppData%\RAS_v_2.0\dev\token.txt` (создаётся при запуске Revit): читать его
-  может только этот пользователь этого компьютера.
+- Сервер слушает только 127.0.0.1. `/exec` выполняет код только с ключом из `%LocalAppData%\RAS_v_2.0\dev\token.txt`.
+- Код, выполняемый в Revit, не должен показывать окон (TaskDialog) — Revit ждёт ответа, а мост — Revit.
 - Работать только на копиях модели. Только Revit 2026 (сборка модуля под .NET 8 читается заново; в Revit 2023 так нельзя).
