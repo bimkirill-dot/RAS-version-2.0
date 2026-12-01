@@ -1299,7 +1299,30 @@ namespace RASv2.BlockMirrorRotation.Revit
                 return;
             }
             var current = datum.GetCurvesInView(DatumExtentType.ViewSpecific, view).FirstOrDefault();
-            if (current == null || !current.IsBound) return;
+            // после поворота вида (TurnViews) Revit может отдать ось только границей модели (01.12.2026, сечение 1-1 листа 31: оси
+            // молча не ставились — ушли за верх листа без кружков); тогда — она, концы ставятся на виде как обычно
+            if (current == null || !current.IsBound)
+            {
+                // концы — 2D на этом виде, и линия вида — заново; нет её и тогда — линия модели
+                try
+                {
+                    datum.SetDatumExtentType(DatumEnds.End0, view, DatumExtentType.ViewSpecific);
+                    datum.SetDatumExtentType(DatumEnds.End1, view, DatumExtentType.ViewSpecific);
+                    _doc.Regenerate();
+                    current = datum.GetCurvesInView(DatumExtentType.ViewSpecific, view).FirstOrDefault();
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    // не переводится в 2D — по линии модели
+                }
+                if (current == null || !current.IsBound) current = datum.GetCurvesInView(DatumExtentType.Model, view).FirstOrDefault();
+                _report.Debug.Add($"ось | {view.Name} | «{d.Name}» | линии вида нет — " + (current != null && current.IsBound ? "по линии модели" : "и линии модели нет"));
+            }
+            if (current == null || !current.IsBound)
+            {
+                _report.Add(view, d.Id, "«" + d.Name + "»", "ось (уровень) не восстановлена: Revit не отдаёт её линию на виде — проверьте");
+                return;
+            }
             var q0 = current.GetEndPoint(0);
             var q1 = current.GetEndPoint(1);
             // концы — как на листе: кружок остаётся с той же стороны листа (разработчик, 13.11.2026: «везде как на листе»)
