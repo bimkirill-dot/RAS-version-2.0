@@ -535,6 +535,15 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
         }
 
+        /// <summary>Элементы модели, видимые на виде (номера).</summary>
+        private HashSet<long> Visible(View view)
+        {
+            var ids = new HashSet<long>();
+            foreach (var e in new FilteredElementCollector(_doc, view.Id).WhereElementIsNotElementType())
+                if (!e.ViewSpecific && e.Category != null && e.Category.CategoryType == CategoryType.Model) ids.Add(RevitCompat.Value(e.Id));
+            return ids;
+        }
+
         /// <summary>Значки видов (разрезы, сечения, выноски) по имени вида.</summary>
         private Dictionary<string, List<Element>> Viewers()
         {
@@ -600,8 +609,31 @@ namespace RASv2.BlockMirrorRotation.Revit
                     }
                 }
                 if (pinnedDatums > 0) why.Add($"откреплено осей и уровней {pinnedDatums}");
+                // 0) разрез — вокруг своей линии: значок на других видах остаётся на месте (01.12.2026, лист 23: значки разрезов
+                // а–д на плане уезжали на глубину вида, 13 мм). Только если в разрез попадают те же элементы модели (не меньше 95 %),
+                // что до разворота: линия у края стены — за ней пусто, тогда — вокруг середины рамки (ниже)
+                if (!flat && viewer != null)
+                {
+                    var nn = view.ViewDirection;
+                    var pivot = center + nn * (origin - center).DotProduct(nn);
+                    var seen = Visible(view);
+                    how = TryTurn(view, state, center, size, why, "значок повёрнут вокруг линии разреза", () =>
+                    {
+                        var pinned = viewer.Pinned;
+                        if (pinned) viewer.Pinned = false;
+                        ElementTransformUtils.RotateElement(_doc, viewer.Id, Line.CreateBound(pivot, pivot + XYZ.BasisZ), Math.PI);
+                        if (pinned && _doc.GetElement(viewer.Id) is Element again) again.Pinned = true;
+                    }, false, () =>
+                    {
+                        var now = Visible(view);
+                        var kept = seen.Count(now.Contains);
+                        if (seen.Count > 0 && kept >= seen.Count * 0.95) return true;
+                        why.Add($"вокруг линии — в разрезе осталось элементов {kept} из {seen.Count}");
+                        return false;
+                    });
+                }
                 // 1) значок вида — на 180° вокруг вертикали через середину рамки
-                if (viewer != null)
+                if (how == null && viewer != null)
                     how = TryTurn(view, state, center, size, why, "значок повёрнут", () =>
                     {
                         var pinned = viewer.Pinned;
@@ -791,7 +823,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// Один способ разворота — своей вложенной операцией: «вправо» и «вверх» — как до отражения, середина и размер рамки — те же.
         /// Нет — откат, причина в why.
         /// </summary>
-        private string TryTurn(ViewSection view, ViewState state, XYZ center, XYZ size, List<string> why, string what, Action turn)
+        private string TryTurn(ViewSection view, ViewState state, XYZ center, XYZ size, List<string> why, string what, Action turn,
+                               bool sameCenter = true, Func<bool> extra = null)
         {
             using (var st = new SubTransaction(_doc))
             {
@@ -804,8 +837,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                     var c = b.Transform.OfPoint((b.Min + b.Max) / 2);
                     var s = b.Max - b.Min;
                     var ok = view.RightDirection.DotProduct(state.Right) > 0.99 && view.UpDirection.DotProduct(state.Up) > 0.99 &&
-                             c.DistanceTo(center) < 0.01 && Math.Abs(Math.Abs(s.X) - Math.Abs(size.X)) < 0.01 &&
+                             (!sameCenter || c.DistanceTo(center) < 0.01) && Math.Abs(Math.Abs(s.X) - Math.Abs(size.X)) < 0.01 &&
                              Math.Abs(Math.Abs(s.Y) - Math.Abs(size.Y)) < 0.01;
+                    if (ok && extra != null && !extra()) ok = false;
                     if (ok)
                     {
                         st.Commit();
@@ -1504,6 +1538,9 @@ namespace RASv2.BlockMirrorRotation.Revit
         {
             // план — на месте (19.11.2026, лист 5: план опалубки уехал на 14 мм из-за метки разреза-узла над ним)
             if (view is ViewPlan) return;
+            // развёрнутый обратно вид — как до отражения, его край у рамки — как был (01.12.2026, лист 37: значок разреза над
+            // «Фрагментом 24» и до отражения выступал за рамку — вид уезжал вниз на 20 мм)
+            if (_turned.ContainsKey(view.Id)) return;
             if (!(_doc.GetElement(vp.SheetId) is ViewSheet sheet)) return;
             var frame = new FilteredElementCollector(_doc, sheet.Id).OfCategory(BuiltInCategory.OST_TitleBlocks)
                 .WhereElementIsNotElementType().FirstElement()?.get_BoundingBox(sheet);

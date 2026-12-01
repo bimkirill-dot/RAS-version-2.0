@@ -52,7 +52,16 @@ dll = os.path.join(folder, 'RASv2.BlockMirrorRotation.dll')
 pdb = os.path.join(folder, 'RASv2.BlockMirrorRotation.pdb')
 alc = AssemblyLoadContext('ras-dev ' + build, True)
 alc.Resolving += Func[AssemblyLoadContext, AssemblyName, Assembly](lambda ctx, an: _loaded(an.Name))
-asm = alc.LoadFromStream(MemoryStream(File.ReadAllBytes(dll)),
+# имя сборки копии — другое («…RotatioD», та же длина): выгрузить копию нельзя (IronPython держит её типы), а окно
+# «Отразить блок» плагина ищет свою сборку по имени и находило копию моста (01.12.2026). Меняется строка имени в
+# метаданных (с нулём на конце): имя сборки и пространство имён корня модуля; .Revit и .Logic — другие строки
+from System.Text import Encoding
+_latin = Encoding.GetEncoding(28591)
+_raw = _latin.GetString(File.ReadAllBytes(dll))
+_renamed = _raw.replace(u'RASv2.BlockMirrorRotation\x00', u'RASv2.BlockMirrorRotatioD\x00')
+if _renamed == _raw:
+    raise Exception('имя сборки в метаданных не найдено — копия моста не переименована')
+asm = alc.LoadFromStream(MemoryStream(_latin.GetBytes(_renamed)),
                          MemoryStream(File.ReadAllBytes(pdb)) if os.path.isfile(pdb) else None)
 
 

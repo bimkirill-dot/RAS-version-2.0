@@ -57,12 +57,18 @@ def main(argv):
     elif cmd == "restore":
         args = {"sheets": argv[1], "keep": "--keep" in argv, "shots": "--no-shots" not in argv}
         # «14-41» — листы с номерами от 14 до 41
-        if "-" in argv[1] and all(x.strip().isdigit() for x in argv[1].split("-", 1)):
+        # «23,29,31» — листы с этими номерами
+        if "," in argv[1] and all(x.strip().isdigit() for x in argv[1].split(",")):
+            args = {"sheets": "", "numbers": [x.strip() for x in argv[1].split(",")], "keep": args["keep"], "shots": args["shots"]}
+        elif "-" in argv[1] and all(x.strip().isdigit() for x in argv[1].split("-", 1)):
             a, b = (int(x) for x in argv[1].split("-", 1))
             args = {"sheets": "", "numbers": [str(n) for n in range(a, b + 1)], "keep": args["keep"], "shots": args["shots"]}
         if "--bin" in argv:
             args["bin"] = argv[argv.index("--bin") + 1]
         show(call("POST", "/exec", {"token": token(), "file": os.path.join(HERE, "restore.py"), "args": args}))
+        # копия сборки модуля моста выгружается только сборкой мусора — сразу, иначе окно «Отразить блок» у плагина не
+        # открывается, пока копия жива (01.12.2026)
+        call("POST", "/exec", {"token": token(), "code": "from System import GC\nfor _ in range(3):\n    GC.Collect()\n    GC.WaitForPendingFinalizers()\n"})
     else:
         print(__doc__)
         return 2
