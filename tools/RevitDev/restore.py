@@ -13,7 +13,7 @@ import glob
 import datetime
 
 import clr
-from System import AppDomain, ResolveEventHandler, Activator, Array, Object, Type, Int32
+from System import AppDomain, ResolveEventHandler, Activator, Array, Object, Type, Int32, Int64
 from System.IO import File
 from System.Reflection import Assembly, BindingFlags
 from Autodesk.Revit.DB import FilteredElementCollector, ViewSheet, Viewport, TransactionGroup, ElementId
@@ -159,6 +159,7 @@ group = TransactionGroup(doc, 'RAS dev: оформление')
 group.Start()
 report = None
 shots = None
+probe = []
 try:
     # оси переименовываются, как делает разработчик (01.12.2026: «мы и так оси переназываем, чтобы снизу вверх шли А Б В»);
     # rename: false — без переименования
@@ -167,6 +168,27 @@ try:
         errors = ListOf(clr.GetClrType(str))
         n = M(SheetShots, 'Export', None, doc, sheetIds, os.path.join(out, u'после'), None, errors)
         shots = u'{0} из {1}'.format(n, sheetIds.Count) + (u'; ' + u'; '.join(list(errors)) if errors.Count else u'')
+    # probe: «id,id» — размеры перед откатом (значения, ссылки, скрыт ли на виде)
+    for pid in [x for x in str(args.get('probe', '')).split(',') if x.strip()]:
+        el = doc.GetElement(ElementId(Int64(int(pid))))
+        if el is None:
+            probe.append(u'{0}: нет'.format(pid))
+            continue
+        try:
+            loc = el.Location
+            if loc is not None and hasattr(loc, 'Curve'):
+                c = loc.Curve
+                probe.append(u'{0}: линия {1} → {2}'.format(pid, c.GetEndPoint(0) * 304.8, c.GetEndPoint(1) * 304.8))
+                continue
+            if loc is not None and hasattr(loc, 'Point'):
+                probe.append(u'{0}: точка {1}'.format(pid, loc.Point * 304.8))
+                continue
+            vals = [round(sg.Value * 304.8, 1) for sg in el.Segments] if el.NumberOfSegments else [round(el.Value * 304.8, 1)]
+            rs = [r.ConvertToStableRepresentation(doc).split(':', 1)[-1] + u' e' + str(r.ElementId.Value) for r in el.References]
+            ov = doc.GetElement(el.OwnerViewId)
+            probe.append(u'{0}: {1}; ссылки {2}; скрыт {3}'.format(pid, vals, rs, el.IsHidden(ov)))
+        except Exception as ex:
+            probe.append(u'{0}: {1}'.format(pid, ex))
 finally:
     if args.get('keep'):
         group.Assimilate()
@@ -202,6 +224,8 @@ with io.open(os.path.join(out, u'разбор.txt'), 'w', encoding='utf-8') as f
         f.write(line + u'\n')
 result = {'build': build, 'out': out, 'before': before, 'views': chosen.Count, 'gone': gone, 'total': total,
           'rows': len(rows), 'shots': shots, 'kept': bool(args.get('keep'))}
+if probe:
+    result['probe'] = probe
 print(u'готово: {0}'.format(out))
 
 # контекст моста — выгрузить: сборка уйдёт из Revit, когда на неё не останется ссылок (следующий прогон начинается с GC)

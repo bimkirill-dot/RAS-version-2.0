@@ -1270,12 +1270,16 @@ namespace RASv2.BlockMirrorRotation.Revit
                 try
                 {
                     st.Start();
+                    // элементы, нарисованные на самом разрезе, — где стоят до сдвига марки; надписи его размеров — тоже
+                    var drawn = DrawnOn(section);
+                    var texts = DimTexts(section);
                     var pinned = viewer.Pinned;
                     if (pinned) viewer.Pinned = false;
                     ElementTransformUtils.MoveElement(_doc, viewer.Id, move);
                     _doc.Regenerate();
                     var after = Snapshot.SectionEndsOf(section);
                     var cropMoved = !(after[0].IsAlmostEqualTo(ends[0], 0.01) && after[1].IsAlmostEqualTo(ends[1], 0.01));
+                    var drawnBack = 0;
                     if (cropMoved)
                     {
                         // вместе с маркой сдвинулось начало координат разреза — прежняя рамка (в своих координатах) переехала бы
@@ -1286,6 +1290,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                         cur.Max = cur.Max - local;
                         section.CropBox = cur;
                         _doc.Regenerate();
+                        // и узлы на разрезе Revit уносит с ним (размеры и марки — нет): назад (02.12.2026, лист 16 — линии обрыва
+                        // уезжали на 5,6 м, размер «1950 / 150 / 150» по ним становился «300 / 3328 / 2100»; проверено мостом)
+                        drawnBack = DrawnBack(drawn, section);
+                        // размеры по уехавшим узлам Revit перестроил на время — их надписи переставились («150» на «150»)
+                        if (drawnBack > 0) DimTextsBack(texts);
                     }
                     if (pinned && _doc.GetElement(viewer.Id) is Element again) again.Pinned = true;
                     var now = Center();
@@ -1301,6 +1310,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                         _report.SectionMarks++;
                         _report.Debug.Add(head + $"марка от отражённого прежнего места в {off:0.#} мм листа — сдвиг ({dx:0.#}; {dy:0.#}) мм листа" +
                                           (cropMoved ? ", рамка разреза сдвинулась вместе с ней — возвращена" : "") +
+                                          (drawnBack > 0 ? $"; уехавших с разрезом элементов на нём возвращено {drawnBack}" : "") +
                                           $"; теперь {measure():0.#} мм");
                         return;
                     }
@@ -1315,6 +1325,105 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _report.Add(view, viewer.Id, "марка разреза «" + section.Name + "»", $"не на отражённом прежнем месте ({off:0.#} мм листа) — не поправлена: {ex.Message.Split('\n')[0]}");
                 }
             }
+        }
+
+        /// <summary>
+        /// Элементы, нарисованные на виде (свой вид), кроме размеров, отметок и марок (они держатся за модель), — с их местом.
+        /// </summary>
+        private List<Tuple<Element, XYZ>> DrawnOn(View view)
+        {
+            var result = new List<Tuple<Element, XYZ>>();
+            foreach (var e in new FilteredElementCollector(_doc, view.Id).WhereElementIsNotElementType())
+            {
+                if (!e.OwnerViewId.Equals(view.Id) || e is Dimension || e is IndependentTag || e is SpatialElementTag) continue;
+                var p = DrawnAt(e, view);
+                if (p != null) result.Add(Tuple.Create(e, p));
+            }
+            return result;
+        }
+
+        private static XYZ DrawnAt(Element e, View view)
+        {
+            try
+            {
+                if (e is TextNote t) return t.Coord;
+                if (e.Location is LocationCurve lc) return lc.Curve.GetEndPoint(0);
+                if (e.Location is LocationPoint lp) return lp.Point;
+                var b = e.get_BoundingBox(view);
+                return b == null ? null : (b.Min + b.Max) / 2;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException) { return null; }
+        }
+
+        /// <summary>Надписи размеров вида (у цепочки — каждого сегмента): размер, номер сегмента (−1 — сам размер), место.</summary>
+        private List<Tuple<ElementId, int, XYZ>> DimTexts(View view)
+        {
+            var result = new List<Tuple<ElementId, int, XYZ>>();
+            foreach (var d in new FilteredElementCollector(_doc, view.Id).OfClass(typeof(Dimension)).Cast<Dimension>())
+            {
+                if (!d.OwnerViewId.Equals(view.Id)) continue;
+                if (d.NumberOfSegments == 0)
+                {
+                    var p = Try(() => d.TextPosition);
+                    if (p != null) result.Add(Tuple.Create(d.Id, -1, p));
+                    continue;
+                }
+                var i = 0;
+                foreach (DimensionSegment g in d.Segments)
+                {
+                    var p = Try(() => g.TextPosition);
+                    if (p != null) result.Add(Tuple.Create(d.Id, i, p));
+                    i++;
+                }
+            }
+            return result;
+        }
+
+        /// <summary>Надписи, которые сдвинулись (больше 0,1 мм модели), — на запомненное место.</summary>
+        private void DimTextsBack(List<Tuple<ElementId, int, XYZ>> texts)
+        {
+            foreach (var t in texts)
+            {
+                if (!(_doc.GetElement(t.Item1) is Dimension d)) continue;
+                try
+                {
+                    if (t.Item2 < 0)
+                    {
+                        if (d.NumberOfSegments == 0 && d.TextPosition.DistanceTo(t.Item3) * 304.8 > 0.1) d.TextPosition = t.Item3;
+                        continue;
+                    }
+                    if (t.Item2 >= d.NumberOfSegments) continue;
+                    var g = d.Segments.get_Item(t.Item2);
+                    if (g.TextPosition.DistanceTo(t.Item3) * 304.8 > 0.1) g.TextPosition = t.Item3;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+            }
+            _doc.Regenerate();
+        }
+
+        /// <summary>Уехавшие (больше 0,5 мм модели) — назад на свой сдвиг; сколько вернулось.</summary>
+        private int DrawnBack(List<Tuple<Element, XYZ>> drawn, View view)
+        {
+            var back = 0;
+            foreach (var x in drawn)
+            {
+                if (!x.Item1.IsValidObject) continue;
+                var now = DrawnAt(x.Item1, view);
+                if (now == null) continue;
+                var shift = x.Item2 - now;
+                if (shift.GetLength() * 304.8 <= 0.5) continue;
+                try
+                {
+                    var pin = x.Item1.Pinned;
+                    if (pin) x.Item1.Pinned = false;
+                    ElementTransformUtils.MoveElement(_doc, x.Item1.Id, shift);
+                    if (pin) x.Item1.Pinned = true;
+                    back++;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+            }
+            if (back > 0) _doc.Regenerate();
+            return back;
         }
 
         /// <summary>
@@ -2421,7 +2530,16 @@ namespace RASv2.BlockMirrorRotation.Revit
             PairTexts(created, s);
             _newDims[created.Id] = s;
             // прежние ссылки на грани стержней после отражения — на другие грани (25.11.2026)
+            var rebuilt = created;
             created = RebarFaces(view, state, created, s);
+            // надписи — по оригиналу и у перестроенного здесь (у перестроенного по граням стержней — в RebarFaces): лист 37,
+            // 02.12.2026 — «300» и «500» цепочки 7480439 Revit ставил на выноски поверх «3500», до отражения — на линии
+            if (created.Id == rebuilt.Id)
+            {
+                var placed = SnapshotTexts(view, state, created, s);
+                _report.Debug.Add($"размер | {view.Name} | {RevitCompat.Value(s.Id)} | перестроен{built}, новый {RevitCompat.Value(created.Id)}; " +
+                                  (placed >= 0 ? $"надписи по оригиналу: {placed}" : "надписи — как поставил Revit (сегменты не сошлись с оригиналом)"));
+            }
             _report.DimensionsRebuilt++;
             if (lost > 0)
                 _report.Add(view, created.Id, "размер " + RevitCompat.Value(created.Id),
@@ -3634,7 +3752,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (_doc.GetElement(list[i].ElementId) is DatumPlane) continue;
                 // только геометрия модели: ссылка из геометрии вида (край сечения) бралась в размер, а при пересчёте Revit
                 // отвергал весь вид — «опорные элементы размеров некорректны» (лист 37, проверено мостом 01.12.2026)
-                foreach (var c in CandidateRefs(view, list[i], false).Take(60))
+                // затем — грани соединённых с ним элементов: торец стены после отражения уходит в примыкающую стену
+                // (лист 37: «300» до торца стены 6683716 — грань стены 6663584 на том же месте; проверено мостом 02.12.2026)
+                foreach (var c in CandidateRefs(view, list[i], false).Take(60).Concat(JoinedRefs(view, list[i]).Take(60)))
                 {
                     var trial = new ReferenceArray();
                     for (var j = 0; j < list.Count; j++) trial.Append(j == i ? c : list[j]);
@@ -3888,6 +4008,31 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (!geometry) yield break;
             foreach (var g in real)
                 if (seen.Add(g.Key)) yield return g.Value;
+        }
+
+        /// <summary>
+        /// Грани и рёбра (геометрия модели) элементов, соединённых с элементом ссылки: присоединение геометрии и стыки стен.
+        /// </summary>
+        private IEnumerable<Reference> JoinedRefs(View view, Reference r)
+        {
+            var e = _doc.GetElement(r.ElementId);
+            if (e == null || e is DatumPlane || e is Autodesk.Revit.DB.Structure.Rebar) yield break;
+            var ids = new List<ElementId>();
+            try { ids.AddRange(JoinGeometryUtils.GetJoinedElements(_doc, e)); }
+            catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+            if (e is Wall && e.Location is LocationCurve lc)
+                foreach (var end in new[] { 0, 1 })
+                {
+                    try
+                    {
+                        foreach (Element x in lc.get_ElementsAtJoin(end))
+                            if (x != null && x.Id != e.Id) ids.Add(x.Id);
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                }
+            foreach (var id in ids.Distinct())
+                foreach (var c in Checked(view, _doc.GetElement(id), Enumerable.Empty<string>(), true, false))
+                    yield return c;
         }
 
         private static readonly Regex BarRef = new Regex(@"^(.*:)(2\d{6})(:\d{7})$");
