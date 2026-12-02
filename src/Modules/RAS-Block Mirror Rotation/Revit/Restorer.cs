@@ -303,6 +303,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     _doc.Regenerate();
                     HoldPlaced(view, "в конце вида");
                     SpotTexts();
+                    if (_turn != null) RetagHiddenBars(view, state);
                     try { Layout(view, state); }
                     catch (Exception ex) { _report.Debug.Add($"проверка листа | {view.Name} | не выполнена — {ex.Message.Split('\n')[0]}"); }
                     One(view, state.ViewportId, "видовой экран", () => Viewport(view, state));
@@ -2385,6 +2386,62 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
             _report.Spots++;
+        }
+
+        private static readonly Regex BarSub = new Regex(@"^(.*:)(2\d{6})(:.*)$");
+
+        /// <summary>
+        /// Развёрнутый вид: марка стержня набора, которую Revit перестал рисовать (нет габарита на виде), — на другой стержень того
+        /// же набора, с которым она видна; голова — на прежнем месте (02.12.2026, лист 23, сечение а-а: «1;» и «2» на втором
+        /// стержне набора — после разворота сечения через середину рамки Revit их не рисовал; на первом — рисует, проверено мостом).
+        /// </summary>
+        private void RetagHiddenBars(View view, ViewState state)
+        {
+            var fixedTags = 0;
+            foreach (var ts in state.Tags)
+            {
+                if (!(_doc.GetElement(ts.Id) is IndependentTag tag) || tag.get_BoundingBox(view) != null) continue;
+                List<Reference> refs;
+                try { refs = tag.GetTaggedReferences().ToList(); }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
+                if (refs.Count != 1) continue;
+                var stable = refs[0].ConvertToStableRepresentation(_doc);
+                var m = BarSub.Match(stable);
+                if (!m.Success || !(_doc.GetElement(refs[0].ElementId) is Autodesk.Revit.DB.Structure.Rebar set)) continue;
+                var current = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) - 2000000;
+                var head = tag.TagHeadPosition;
+                for (var b = 0; b < Math.Min(set.NumberOfBarPositions, 60); b++)
+                {
+                    if (b == current) continue;
+                    Reference other;
+                    try { other = Reference.ParseFromStableRepresentation(_doc, m.Groups[1].Value + (2000000 + b).ToString(CultureInfo.InvariantCulture) + m.Groups[3].Value); }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
+                    using (var st = new SubTransaction(_doc))
+                    {
+                        st.Start();
+                        try
+                        {
+                            var pinned = tag.Pinned;
+                            if (pinned) tag.Pinned = false;
+                            tag.AddReferences(new List<Reference> { other });
+                            tag.RemoveReferences(new List<Reference> { refs[0] });
+                            tag.TagHeadPosition = head;
+                            if (pinned) tag.Pinned = true;
+                            _doc.Regenerate();
+                            if (tag.get_BoundingBox(view) != null)
+                            {
+                                st.Commit();
+                                fixedTags++;
+                                _report.Debug.Add($"марка стержня | {view.Name} | {RevitCompat.Value(tag.Id)} «{tag.TagText}» | после разворота не рисовалась — на стержень {b + 1} набора (был {current + 1})");
+                                break;
+                            }
+                        }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                        if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                    }
+                }
+            }
+            if (fixedTags > 0) _report.TagsMoved += fixedTags;
         }
 
         /// <summary>Тексты новых высотных отметок вида — на отражённое место текста до отражения.</summary>
