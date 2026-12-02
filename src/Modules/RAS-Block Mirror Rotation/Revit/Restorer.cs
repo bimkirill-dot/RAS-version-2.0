@@ -1129,14 +1129,6 @@ namespace RASv2.BlockMirrorRotation.Revit
                         var plans = where[section.Id];
                         var viewer = viewerOf[section.Id];
                         var name = section.Name;
-                        // значок на плане — вдоль линии на отражённое место «до» (Revit сдвигает его вдоль линии, рамка разреза —
-                        // на месте: лист 13, разрез «11», 02.12.2026); место «до» — из запомненного этим планом
-                        foreach (var pair in plans)
-                        {
-                            var plan = pair.Key;
-                            if (pair.Value.Marks.Any(m => m.Id == viewer.Id))
-                                One(plan, viewer.Id, "значок разреза «" + name + "» на плане", () => MarksOn(plan, pair.Value, all, s => s.Id == section.Id));
-                        }
                         // значок, отражённый при развороте (TurnInfo.Mirrored), уже не зеркальный — второе отражение поменяло бы концы
                         // линии местами (лист 23)
                         if (_turned.TryGetValue(section.Id, out var turnedInfo) && turnedInfo.Mirrored)
@@ -1144,10 +1136,12 @@ namespace RASv2.BlockMirrorRotation.Revit
                             // значок не трогать, а конец, вышедший за чертёж на новую сторону, — к краю оформления, как у прочих
                             // (02.12.2026, лист 5: разрез 2-2 выступал вниз за кружки осей, после отражения — вверх, на заголовок листа)
                             _report.Debug.Add($"разрез | {name} | значок отражён при развороте — не трогаю, концы — по оформлению");
+                            MarkAlong(plans, viewer, section, all);
                             One(plans[0].Key, viewer.Id, "линия разреза «" + name + "»", () => Section(plans, section, snapshot.SectionEnds[section.Id]));
                             continue;
                         }
                         One(plans[0].Key, viewer.Id, "значок разреза «" + name + "»", () => Unmirror(plans[0].Key, viewer, section));
+                        MarkAlong(plans, viewer, section, all);
                         // развёрнутый обратно разрез смотрит на тот же кусок модели, длина линии — прежняя (TurnViews)
                         if (_turned.ContainsKey(section.Id))
                         {
@@ -1163,6 +1157,20 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 _report.Notes.Add("Линии разрезов не поправлены — " + ex.Message);
             }
+        }
+
+        /// <summary>
+        /// Значок разреза на плане — вдоль линии на отражённое место «до» (место «до» — из запомненного планом). После Unmirror:
+        /// он отражает значок через середину рамки, и значок, нарисованный со сдвигом от рамки, перескакивал на другую сторону
+        /// (02.12.2026, лист 13: разрез «11» — на 7,2 м вдоль линии, к таблице; рамка — на месте).
+        /// </summary>
+        private void MarkAlong(List<KeyValuePair<ViewPlan, ViewState>> plans, Element viewer, ViewSection section, Dictionary<string, ViewSection> all)
+        {
+            // значок один на все планы, где виден, — по первому, как Unmirror (лист 6 и 7: разрез 2-2 — 4 мм по одному плану и
+            // 24,3 мм по другому, второй сдвиг уводил значок за рамку листа)
+            var pair = plans.FirstOrDefault(x => x.Value.Marks.Any(m => m.Id == viewer.Id));
+            if (pair.Key == null) return;
+            One(pair.Key, viewer.Id, "значок разреза «" + section.Name + "» на плане", () => MarksOn(pair.Key, pair.Value, all, s => s.Id == section.Id));
         }
 
         /// <summary>
