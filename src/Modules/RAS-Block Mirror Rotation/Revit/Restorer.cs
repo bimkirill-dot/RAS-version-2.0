@@ -1141,7 +1141,10 @@ namespace RASv2.BlockMirrorRotation.Revit
                         // линии местами (лист 23)
                         if (_turned.TryGetValue(section.Id, out var turnedInfo) && turnedInfo.Mirrored)
                         {
-                            _report.Debug.Add($"разрез | {name} | значок отражён при развороте — не трогаю");
+                            // значок не трогать, а конец, вышедший за чертёж на новую сторону, — к краю оформления, как у прочих
+                            // (02.12.2026, лист 5: разрез 2-2 выступал вниз за кружки осей, после отражения — вверх, на заголовок листа)
+                            _report.Debug.Add($"разрез | {name} | значок отражён при развороте — не трогаю, концы — по оформлению");
+                            One(plans[0].Key, viewer.Id, "линия разреза «" + name + "»", () => Section(plans, section, snapshot.SectionEnds[section.Id]));
                             continue;
                         }
                         One(plans[0].Key, viewer.Id, "значок разреза «" + name + "»", () => Unmirror(plans[0].Key, viewer, section));
@@ -1506,6 +1509,140 @@ namespace RASv2.BlockMirrorRotation.Revit
             _report.Sections++;
             _report.Debug.Add($"разрез | {section.Name} | линия сдвинута вдоль себя на {Math.Abs(shift) / mmFt:0.#} мм листа — на отражённое место «до»; " +
                               $"концы теперь в {Math.Min(now[0].DistanceTo(m0) + now[1].DistanceTo(m1), now[0].DistanceTo(m1) + now[1].DistanceTo(m0)) / mmFt:0.#} мм листа от него");
+        }
+
+        /// <summary>
+        /// Типовая аннотация-«линия» на плане: длинная вдоль своего «вправо» (больше 20 мм листа), длина — параметром-длиной
+        /// экземпляра. Конец, вышедший за чертёж на новую сторону (<see cref="Target"/>), — к краю оформления этой стороны:
+        /// параметр, которым двигается этот конец, находится пробой (+1 мм листа); двигается другой конец — экземпляр сдвигается,
+        /// а длина меняется обратно. Своей вложенной операцией: конец не встал (больше 1 мм листа) — откат.
+        /// </summary>
+        private void FitAnnotationLine(ViewPlan plan, ViewState state, FamilyInstance fi, OtherState s)
+        {
+            var head = $"аннотация-линия | {plan.Name} | {RevitCompat.Value(fi.Id)} | ";
+            var mmFt = Math.Max(1, plan.Scale) / 304.8;
+            var h = fi.HandOrientation;
+            h = new XYZ(h.X, h.Y, 0);
+            if (h.GetLength() < Eps) return;
+            h = h.Normalize();
+            XYZ[] Ends()
+            {
+                var b = fi.get_BoundingBox(plan);
+                if (b == null) return null;
+                var lo = double.MaxValue;
+                var hi = double.MinValue;
+                XYZ pl = null, ph = null;
+                for (var k = 0; k < 8; k++)
+                {
+                    var c = new XYZ((k & 1) == 0 ? b.Min.X : b.Max.X, (k & 2) == 0 ? b.Min.Y : b.Max.Y, (k & 4) == 0 ? b.Min.Z : b.Max.Z);
+                    var v = c.DotProduct(h);
+                    if (v < lo) { lo = v; pl = c; }
+                    if (v > hi) { hi = v; ph = c; }
+                }
+                var mid = (b.Min + b.Max) / 2;
+                // концы — на средней линии вдоль h
+                return new[] { mid + h * (lo - mid.DotProduct(h)), mid + h * (hi - mid.DotProduct(h)) };
+            }
+            var ends = Ends();
+            if (ends == null || (ends[1] - ends[0]).GetLength() < 20 * mmFt) return;
+            var before = new[] { s.Box[0], s.Box[1] };
+            // только те, что и до отражения выходили концом за чертёж (условный разрез); целиком в чертеже — не линия разреза
+            // (лист 13: обводки фрагментов вытягивались на 36 мм за план)
+            // и заметно — больше 5 мм листа (углы обводок выступают за стены на миллиметры)
+            double Out(XYZ p)
+            {
+                var rel = p - state.Anchor;
+                double x = rel.DotProduct(state.Right), y = rel.DotProduct(state.Up);
+                double x0 = state.Model[0] - state.Anchor.DotProduct(state.Right), x1 = state.Model[1] - state.Anchor.DotProduct(state.Right);
+                double y0 = state.Model[2] - state.Anchor.DotProduct(state.Up), y1 = state.Model[3] - state.Anchor.DotProduct(state.Up);
+                return Math.Max(Math.Max(x0 - x, x - x1), Math.Max(Math.Max(y0 - y, y - y1), 0));
+            }
+            if (state.Model == null || state.Anchor == null || state.Right == null || state.Up == null) return;
+            if (!before.Any(p => Out(p) > 5 * mmFt)) return;
+            for (var i = 0; i < 2; i++)
+            {
+                var u = (ends[i] - ends[1 - i]).Normalize();
+                var target = Target(plan, state, fi.Symbol?.FamilyName ?? "аннотация", before, ends, i, u, true);
+                if (target == null) continue;
+                var delta = target.Value - ends[i].DotProduct(u);
+                if (Math.Abs(delta) < 1 * mmFt) continue;
+                // параметр-длина, которым двигается конец i (или другой конец)
+                var lengths = fi.Parameters.Cast<Parameter>().Where(p => p.StorageType == StorageType.Double && !p.IsReadOnly &&
+                                                                      Try2(() => p.Definition.GetDataType()) == SpecTypeId.Length).ToList();
+                Parameter found = null;
+                var moveI = 0.0;
+                var moveOther = 0.0;
+                const double probe = 1 / 304.8;
+                foreach (var p in lengths)
+                {
+                    using (var st = new SubTransaction(_doc))
+                    {
+                        st.Start();
+                        try
+                        {
+                            p.Set(p.AsDouble() + probe);
+                            _doc.Regenerate();
+                            var e2 = Ends();
+                            if (e2 != null)
+                            {
+                                var mi = (e2[i] - ends[i]).DotProduct(u);
+                                var mo = (e2[1 - i] - ends[1 - i]).DotProduct(u);
+                                if (Math.Abs(mi) > 0.5 * probe * plan.Scale || Math.Abs(mo) > 0.5 * probe * plan.Scale)
+                                {
+                                    found = p;
+                                    moveI = mi;
+                                    moveOther = mo;
+                                }
+                            }
+                        }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                        st.RollBack();
+                    }
+                    if (found != null) break;
+                }
+                if (found == null)
+                {
+                    _report.Debug.Add(head + $"конец {i} за чертежом на новой стороне, параметра длины, который его двигает, нет — не тронута");
+                    continue;
+                }
+                using (var st = new SubTransaction(_doc))
+                {
+                    st.Start();
+                    try
+                    {
+                        var pinned = fi.Pinned;
+                        if (pinned) fi.Pinned = false;
+                        if (Math.Abs(moveI) > Math.Abs(moveOther))
+                            found.Set(found.AsDouble() + probe * delta / moveI);
+                        else
+                        {
+                            // двигается другой конец: экземпляр — на delta, длина — обратно (другой конец на месте)
+                            ElementTransformUtils.MoveElement(_doc, fi.Id, u * delta);
+                            found.Set(found.AsDouble() - probe * delta / moveOther);
+                        }
+                        if (pinned) fi.Pinned = true;
+                        _doc.Regenerate();
+                        var now = Ends();
+                        var miss = now == null ? double.MaxValue : Math.Abs(now[i].DotProduct(u) - target.Value) / mmFt;
+                        var other = now == null ? double.MaxValue : (now[1 - i] - ends[1 - i]).GetLength() / mmFt;
+                        if (miss > 1 || other > 1)
+                        {
+                            st.RollBack();
+                            _report.Debug.Add(head + $"конец {i}: к краю оформления не встал (мимо {miss:0.#} мм, другой конец ушёл на {other:0.#} мм листа) — не тронута");
+                            continue;
+                        }
+                        st.Commit();
+                        ends = now;
+                        _report.Others++;
+                        _report.Debug.Add(head + $"конец {i}: вышел за чертёж на новую сторону — к краю оформления, {(delta < 0 ? "короче" : "длиннее")} на {Math.Abs(delta) / mmFt:0.#} мм листа (параметр «{found.Definition.Name}»)");
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                    {
+                        if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                        _report.Debug.Add(head + $"конец {i}: не вышло — {ex.Message.Split('\n')[0]}");
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -4651,6 +4788,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                 else if (before >= 0 && after >= 0 && before != after)
                     _report.Add(view, fi.Id, $"{fi.Category?.Name} «{fi.Symbol?.FamilyName}»",
                         "снаружи чертежа, после отражения — с другой стороны; плагин такие не правит — проверьте");
+                // аннотация-«линия» на плане (условный разрез семейством: значки на концах, длина — параметром): конец, вышедший
+                // за чертёж на новую сторону, — к краю оформления, как у линии разреза (02.12.2026, лист 5: разрез 2-2 выступал
+                // вниз за кружки осей, после отражения — вверх, на заголовок листа; разработчик: «на 5 6 7 13 добивай всё»)
+                if (view is ViewPlan plan && fi is AnnotationSymbol && s.Box != null)
+                    One(view, fi.Id, $"{fi.Category?.Name} «{fi.Symbol?.FamilyName}»", () => FitAnnotationLine(plan, state, fi, s));
                 if (before >= 0 || after >= 0)
                     _report.Debug.Add($"узел | {view.Name} | {RevitCompat.Value(fi.Id)} | {fi.Symbol?.FamilyName}: {fi.Symbol?.Name} | " +
                                       $"{(fi.Location is LocationCurve ? "линия" : fi.Location is LocationPoint ? "точка" : "без места")} | " +
