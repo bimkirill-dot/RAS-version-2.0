@@ -2334,6 +2334,17 @@ namespace RASv2.BlockMirrorRotation.Revit
                         return null;
                     }
                     if (created.GetTypeId() != s.TypeId) created.ChangeTypeId(s.TypeId);
+                    // текст — на отражённое место: Revit ставит его левее конца выноски, и у выноски вправо текст ложился внутрь,
+                    // на размеры (лист 28: «-4,300» на «1120»; проверено мостом 02.12.2026 — TextPosition задаётся)
+                    if (s.Text != null)
+                    {
+                        try
+                        {
+                            _doc.Regenerate();
+                            created.TextPosition = at(s.Text);
+                        }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                    }
                     foreach (var kv in s.Parameters)
                     {
                         var p = created.Parameters.Cast<Parameter>().FirstOrDefault(x => x.Id == kv.Key);

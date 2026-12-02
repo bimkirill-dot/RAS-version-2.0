@@ -99,6 +99,11 @@ SheetShots = T('Revit.SheetShots')
 PlanTransform = T('Logic.PlanTransform')
 PointPair = T('Logic.PointPair')
 
+# только копия для опытов: мост работает с активным документом, а разработчик может переключиться на рабочую модель
+# (02.12.2026 — в том же Revit открыли рабочую модель КЖ)
+if doc is None or not doc.Title.startswith(u'Тест_Зеркало'):
+    raise Exception(u'активен не «Тест_Зеркало…» ({0}) — прогон не запущен'.format(doc.Title if doc else u'нет документа'))
+
 filt = (args.get('sheets') or u'').strip()
 numbers = args.get('numbers')
 if not filt and not numbers:
@@ -160,6 +165,19 @@ group.Start()
 report = None
 shots = None
 probe = []
+# watch: «id,id» — в какой операции Revit удалил эти элементы (DocumentChanged)
+watch = set(int(x) for x in str(args.get('watch', '')).split(',') if x.strip())
+watchHandler = None
+if watch:
+    from System import EventHandler
+    from Autodesk.Revit.DB.Events import DocumentChangedEventArgs
+
+    def _changed(sender, e):
+        gone_ = [i.Value for i in e.GetDeletedElementIds() if i.Value in watch]
+        if gone_:
+            probe.append(u'удалены {0} в «{1}»'.format(gone_, u'; '.join(e.GetTransactionNames())))
+    watchHandler = EventHandler[DocumentChangedEventArgs](_changed)
+    doc.Application.DocumentChanged += watchHandler
 try:
     # оси переименовываются, как делает разработчик (01.12.2026: «мы и так оси переназываем, чтобы снизу вверх шли А Б В»);
     # rename: false — без переименования
@@ -194,6 +212,8 @@ try:
         except Exception as ex:
             probe.append(u'{0}: {1}'.format(pid, ex))
 finally:
+    if watchHandler is not None:
+        doc.Application.DocumentChanged -= watchHandler
     if args.get('keep'):
         group.Assimilate()
     else:
