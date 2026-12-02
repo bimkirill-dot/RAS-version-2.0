@@ -101,8 +101,11 @@ PointPair = T('Logic.PointPair')
 
 # только копия для опытов: мост работает с активным документом, а разработчик может переключиться на рабочую модель
 # (02.12.2026 — в том же Revit открыли рабочую модель КЖ)
-if doc is None or not doc.Title.startswith(u'Тест_Зеркало'):
-    raise Exception(u'активен не «Тест_Зеркало…» ({0}) — прогон не запущен'.format(doc.Title if doc else u'нет документа'))
+# args.doc — начало имени (по умолчанию «Тест_Зеркало_5»: отражённая копия; 02.12.2026 активной стала неотражённая
+# «Тест_Зеркало_0» после выгрузки её листов в картинки)
+_want = args.get('doc') or u'Тест_Зеркало_5'
+if doc is None or not doc.Title.startswith(_want):
+    raise Exception(u'активен не «{0}…» ({1}) — прогон не запущен'.format(_want, doc.Title if doc else u'нет документа'))
 
 filt = (args.get('sheets') or u'').strip()
 numbers = args.get('numbers')

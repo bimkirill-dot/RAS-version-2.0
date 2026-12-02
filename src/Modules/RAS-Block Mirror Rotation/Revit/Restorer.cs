@@ -1129,6 +1129,14 @@ namespace RASv2.BlockMirrorRotation.Revit
                         var plans = where[section.Id];
                         var viewer = viewerOf[section.Id];
                         var name = section.Name;
+                        // значок на плане — вдоль линии на отражённое место «до» (Revit сдвигает его вдоль линии, рамка разреза —
+                        // на месте: лист 13, разрез «11», 02.12.2026); место «до» — из запомненного этим планом
+                        foreach (var pair in plans)
+                        {
+                            var plan = pair.Key;
+                            if (pair.Value.Marks.Any(m => m.Id == viewer.Id))
+                                One(plan, viewer.Id, "значок разреза «" + name + "» на плане", () => MarksOn(plan, pair.Value, all, s => s.Id == section.Id));
+                        }
                         // значок, отражённый при развороте (TurnInfo.Mirrored), уже не зеркальный — второе отражение поменяло бы концы
                         // линии местами (лист 23)
                         if (_turned.TryGetValue(section.Id, out var turnedInfo) && turnedInfo.Mirrored)
@@ -1416,6 +1424,10 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         private void Section(List<KeyValuePair<ViewPlan, ViewState>> plans, ViewSection section, XYZ[] before)
         {
+            // Revit при отражении сдвигает линию разреза вдоль неё самой (длина та же): лист 13 — линия «11» уехала вправо к
+            // таблице, а левый конец, бывший за краем листа, встал на план (02.12.2026; лист 23 — на 2,8 м). Рамка — на
+            // отражённое место «до» вдоль линии, потом — концы по оформлению
+            AlongBack(plans[0].Key, section, before);
             var box = section.CropBox;
             var ends = Snapshot.SectionEndsOf(section);
             var right = section.RightDirection.CrossProduct(section.UpDirection).DotProduct(section.ViewDirection) > 0;
@@ -1453,6 +1465,47 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (!changed || box.Max.X - box.Min.X < Eps) return;
             section.CropBox = box;
             _report.Sections++;
+        }
+
+        /// <summary>
+        /// Линия разреза сдвинута вдоль себя относительно отражённой «до» (оба конца — на одно и то же, больше 1 мм листа) —
+        /// рамка разреза обратно на этот сдвиг; длина и сам разрез (поперёк линии) не меняются.
+        /// </summary>
+        private void AlongBack(ViewPlan plan, ViewSection section, XYZ[] before)
+        {
+            if (before == null || before.Length < 2 || before[0] == null || before[1] == null) return;
+            var ends = Snapshot.SectionEndsOf(section);
+            var m0 = Map(before[0]);
+            var m1 = Map(before[1]);
+            if (ends[0].DistanceTo(m0) + ends[1].DistanceTo(m1) > ends[0].DistanceTo(m1) + ends[1].DistanceTo(m0))
+            {
+                var x = m0;
+                m0 = m1;
+                m1 = x;
+            }
+            var dir = ends[1] - ends[0];
+            dir = new XYZ(dir.X, dir.Y, 0);
+            if (dir.GetLength() < Eps) return;
+            dir = dir.Normalize();
+            var s0 = (m0 - ends[0]).DotProduct(dir);
+            var s1 = (m1 - ends[1]).DotProduct(dir);
+            var mmFt = Math.Max(1, plan.Scale) / 304.8;
+            var across = Math.Max(Math.Abs((m0 - ends[0]).DotProduct(new XYZ(-dir.Y, dir.X, 0))), Math.Abs((m1 - ends[1]).DotProduct(new XYZ(-dir.Y, dir.X, 0))));
+            _report.Debug.Add($"разрез | {section.Name} | вдоль линии от отражённого «до»: конец 0 {s0 / mmFt:0.#}, конец 1 {s1 / mmFt:0.#}, поперёк до {across / mmFt:0.#} мм листа");
+            // концы сдвинуты по-разному (другая длина) — не этот случай
+            if (Math.Abs(s0 - s1) > 1 * mmFt) return;
+            var shift = (s0 + s1) / 2;
+            if (Math.Abs(shift) < 1 * mmFt) return;
+            var box = section.CropBox;
+            var local = box.Transform.Inverse.OfVector(dir * shift);
+            box.Min = new XYZ(box.Min.X + local.X, box.Min.Y, box.Min.Z);
+            box.Max = new XYZ(box.Max.X + local.X, box.Max.Y, box.Max.Z);
+            section.CropBox = box;
+            _doc.Regenerate();
+            var now = Snapshot.SectionEndsOf(section);
+            _report.Sections++;
+            _report.Debug.Add($"разрез | {section.Name} | линия сдвинута вдоль себя на {Math.Abs(shift) / mmFt:0.#} мм листа — на отражённое место «до»; " +
+                              $"концы теперь в {Math.Min(now[0].DistanceTo(m0) + now[1].DistanceTo(m1), now[0].DistanceTo(m1) + now[1].DistanceTo(m0)) / mmFt:0.#} мм листа от него");
         }
 
         /// <summary>

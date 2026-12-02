@@ -343,7 +343,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
             v.Others.RemoveAll(o => o == null);
-            if (!(view is ViewPlan))
+            // значки разрезов — и на планах (02.12.2026, лист 13: Revit сдвигает значок вдоль линии, рамка разреза — на месте)
             {
                 foreach (var e in new FilteredElementCollector(doc, view.Id).OfCategory(BuiltInCategory.OST_Viewers).WhereElementIsNotElementType())
                 {
