@@ -168,6 +168,10 @@ try:
         errors = ListOf(clr.GetClrType(str))
         n = M(SheetShots, 'Export', None, doc, sheetIds, os.path.join(out, u'после'), None, errors)
         shots = u'{0} из {1}'.format(n, sheetIds.Count) + (u'; ' + u'; '.join(list(errors)) if errors.Count else u'')
+    # probe_file: файл Python — выполнить перед откатом (doc, args; дописывает строки в probe)
+    if args.get('probe_file'):
+        with io.open(args['probe_file'], encoding='utf-8') as pf:
+            exec(pf.read(), {'doc': doc, 'args': args, 'probe': probe})
     # probe: «id,id» — размеры перед откатом (значения, ссылки, скрыт ли на виде)
     for pid in [x for x in str(args.get('probe', '')).split(',') if x.strip()]:
         el = doc.GetElement(ElementId(Int64(int(pid))))

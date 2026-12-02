@@ -1273,6 +1273,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // элементы, нарисованные на самом разрезе, — где стоят до сдвига марки; надписи его размеров — тоже
                     var drawn = DrawnOn(section);
                     var texts = DimTexts(section);
+                    var datumEnds = DatumLinesOn(section);
                     var pinned = viewer.Pinned;
                     if (pinned) viewer.Pinned = false;
                     ElementTransformUtils.MoveElement(_doc, viewer.Id, move);
@@ -1293,6 +1294,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                         // и узлы на разрезе Revit уносит с ним (размеры и марки — нет): назад (02.12.2026, лист 16 — линии обрыва
                         // уезжали на 5,6 м, размер «1950 / 150 / 150» по ним становился «300 / 3328 / 2100»; проверено мостом)
                         drawnBack = DrawnBack(drawn, section);
+                        // концы осей и уровней на разрезе — тоже уезжают (лист 17: кружок оси «3» — на 26,7 мм листа в чертёж)
+                        drawnBack += DatumEndsBack(datumEnds, section);
                         // размеры по уехавшим узлам Revit перестроил на время — их надписи переставились («150» на «150»)
                         if (drawnBack > 0) DimTextsBack(texts);
                     }
@@ -1353,6 +1356,49 @@ namespace RASv2.BlockMirrorRotation.Revit
                 return b == null ? null : (b.Min + b.Max) / 2;
             }
             catch (Autodesk.Revit.Exceptions.ApplicationException) { return null; }
+        }
+
+        /// <summary>Оси и уровни вида — их линия на виде (свои концы на виде).</summary>
+        private List<Tuple<DatumPlane, Curve>> DatumLinesOn(View view)
+        {
+            var result = new List<Tuple<DatumPlane, Curve>>();
+            foreach (var e in new FilteredElementCollector(_doc, view.Id).WhereElementIsNotElementType())
+            {
+                if (!(e is Grid || e is Level)) continue;
+                var dp = (DatumPlane)e;
+                try
+                {
+                    var curves = dp.GetCurvesInView(DatumExtentType.ViewSpecific, view);
+                    if (curves.Count == 1) result.Add(Tuple.Create(dp, curves[0]));
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+            }
+            return result;
+        }
+
+        /// <summary>Линии осей и уровней, которые сдвинулись (больше 0,5 мм модели), — назад; сколько вернулось.</summary>
+        private int DatumEndsBack(List<Tuple<DatumPlane, Curve>> ends, View view)
+        {
+            var back = 0;
+            foreach (var x in ends)
+            {
+                try
+                {
+                    var now = x.Item1.GetCurvesInView(DatumExtentType.ViewSpecific, view);
+                    if (now.Count != 1) continue;
+                    var was = x.Item2;
+                    if (now[0].GetEndPoint(0).DistanceTo(was.GetEndPoint(0)) * 304.8 <= 0.5 &&
+                        now[0].GetEndPoint(1).DistanceTo(was.GetEndPoint(1)) * 304.8 <= 0.5) continue;
+                    var pin = x.Item1.Pinned;
+                    if (pin) x.Item1.Pinned = false;
+                    x.Item1.SetCurveInView(DatumExtentType.ViewSpecific, view, was);
+                    if (pin) x.Item1.Pinned = true;
+                    back++;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+            }
+            if (back > 0) _doc.Regenerate();
+            return back;
         }
 
         /// <summary>Надписи размеров вида (у цепочки — каждого сегмента): размер, номер сегмента (−1 — сам размер), место.</summary>
