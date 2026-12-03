@@ -5197,11 +5197,11 @@ namespace RASv2.BlockMirrorRotation.Revit
         private readonly HashSet<ElementId> _mirroredDims = new HashSet<ElementId>();
 
         /// <summary>
-        /// Ряды размеров: размер, отражённый вместе с элементами, встал вплотную (ближе 4 мм листа) к параллельному ряду, который
-        /// перекрывает его по длине, а до отражения их линии так близко не стояли, — наружу от чертежа, за крайний ряд этой
-        /// стороны, с шагом между рядами этой стороны (нет — 8 мм листа). Ряды как на листе (по осям) не трогаются (03.12.2026,
-        /// лист 42: цепочка стены «4550 / 1550 / 2100…», бывшая сверху, после отражения легла внизу между стеной и цепочками по
-        /// осям — подписи в соседних строках).
+        /// Ряды размеров: размер, отражённый вместе с элементами (идёт за стеной), встал вплотную (ближе 4 мм листа) к
+        /// параллельному ряду, который перекрывает его по длине, а до отражения их линии так близко не стояли: он остаётся на
+        /// отражённом месте, ряды этой стороны от него и дальше — наружу на шаг рядов (нет — 8 мм листа), оси, пересекающие его,
+        /// — длиннее на столько же (03.12.2026, лист 42: цепочка стены «4550 / 1550 / 2100…», бывшая сверху, после отражения
+        /// легла внизу на цепочки по осям).
         /// </summary>
         private void DimRows(View view, ViewState state)
         {
@@ -5281,39 +5281,76 @@ namespace RASv2.BlockMirrorRotation.Revit
                     var gap = order[k] - order[k - 1];
                     if (gap * mm >= 4 && gap < step) step = gap;
                 }
-                // и за кружки осей этой стороны (разработчик, 03.12.2026: «за кружки осей» — лист 42, цепочка стены легла на кружки)
-                var outer = order.Max();
+                // отражённый размер — на своём отражённом месте у стены (как до отражения); ряды этой стороны от него и дальше —
+                // наружу на шаг рядов, оси — длиннее на столько же, кружки уходят за ряды (разработчик, 03.12.2026: «удлинять оси
+                // и ставить там, где было как до, только с учётом отражения»; лист 42 — цепочка стены легла на цепочки по осям)
+                var thr = 0.75 * step;
+                var outerRows = rows.Where(x => s * x.Item2 >= s * posA - thr).ToList();
+                if (outerRows.Count == 0) continue;
+                var shift = s * posA + step - outerRows.Min(x => s * x.Item2);
+                if (shift <= 0) continue;
+                var v = n * (s * shift);
+                var moved = new HashSet<ElementId>();
+                foreach (var row in outerRows)
+                {
+                    var who = MultiOwner(view, row.Item1) ?? (Element)row.Item1;
+                    if (!moved.Add(who.Id)) continue;
+                    var pinned = who.Pinned;
+                    try
+                    {
+                        if (pinned) who.Pinned = false;
+                        ElementTransformUtils.MoveElement(_doc, who.Id, v);
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                    finally
+                    {
+                        if (pinned && who.IsValidObject) who.Pinned = true;
+                    }
+                }
+                var longer = 0;
+                // оси — под сдвинутыми рядами по всей их длине: кружки остаются в линию
+                var lo = spanA[0];
+                var hi = spanA[1];
+                foreach (var row in outerRows)
+                {
+                    var sp = Span(row.Item1, dir);
+                    if (sp == null) continue;
+                    lo = Math.Min(lo, sp[0]);
+                    hi = Math.Max(hi, sp[1]);
+                }
                 foreach (var g in new FilteredElementCollector(_doc, view.Id).OfClass(typeof(Grid)).Cast<Grid>())
                 {
                     IList<Curve> cs;
                     try { cs = g.GetCurvesInView(DatumExtentType.ViewSpecific, view); }
                     catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
-                    foreach (var c in cs)
+                    if (cs.Count != 1 || !(cs[0] is Line gl) || Math.Abs(gl.Direction.DotProduct(n)) < 0.99) continue;
+                    var at = gl.Origin.DotProduct(dir);
+                    if (at < lo - 10 / mm || at > hi + 10 / mm) continue;
+                    var p0 = gl.GetEndPoint(0);
+                    var p1 = gl.GetEndPoint(1);
+                    var e = s * p0.DotProduct(n) > s * p1.DotProduct(n) ? 0 : 1;
+                    var pe = e == 0 ? p0 : p1;
+                    if (s * pe.DotProduct(n) < s * posA - thr) continue;
+                    var end = e == 0 ? DatumEnds.End0 : DatumEnds.End1;
+                    var pinned = g.Pinned;
+                    try
                     {
-                        if (!(c is Line gl) || Math.Abs(gl.Direction.DotProduct(n)) < 0.99) continue;
-                        var at = gl.Origin.DotProduct(dir);
-                        if (at < spanA[0] - 10 / mm || at > spanA[1] + 10 / mm) continue;
-                        for (var e = 0; e < 2; e++)
-                        {
-                            var shown = false;
-                            try { shown = g.IsBubbleVisibleInView(e == 0 ? DatumEnds.End0 : DatumEnds.End1, view); }
-                            catch (Autodesk.Revit.Exceptions.ApplicationException) { }
-                            var bubble = shown ? 10 / mm : 0;
-                            outer = Math.Max(outer, s * c.GetEndPoint(e).DotProduct(n) + bubble);
-                        }
+                        if (pinned) g.Pinned = false;
+                        if (g.GetDatumExtentTypeInView(end, view) != DatumExtentType.ViewSpecific)
+                            g.SetDatumExtentType(end, view, DatumExtentType.ViewSpecific);
+                        g.SetCurveInView(DatumExtentType.ViewSpecific, view, e == 0 ? Line.CreateBound(p0 + v, p1) : Line.CreateBound(p0, p1 + v));
+                        longer++;
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                    finally
+                    {
+                        if (pinned && g.IsValidObject) g.Pinned = true;
                     }
                 }
-                var target = outer + step;
-                var delta = target - s * posA;
-                if (delta <= 0) continue;
-                var who = MultiOwner(view, a) ?? (Element)a;
-                var pinned = who.Pinned;
-                if (pinned) who.Pinned = false;
-                ElementTransformUtils.MoveElement(_doc, who.Id, n * (s * delta));
-                if (pinned) who.Pinned = true;
-                _report.DimensionsMoved++;
-                _report.Debug.Add($"ряд размеров | {view.Name} | {RevitCompat.Value(a.Id)} | отражён вплотную к ряду {RevitCompat.Value(tight.Id)} — наружу за крайний ряд и кружки осей, " +
-                                  $"на {delta * mm:0.#} мм листа (шаг рядов {step * mm:0.#} мм)");
+                _doc.Regenerate();
+                _report.DimensionsMoved += moved.Count;
+                _report.Debug.Add($"ряд размеров | {view.Name} | {RevitCompat.Value(a.Id)} | отражён вплотную к ряду {RevitCompat.Value(tight.Id)} — остаётся на отражённом месте; " +
+                                  $"рядов наружу {moved.Count} на {shift * mm:0.#} мм листа (шаг рядов {step * mm:0.#} мм), осей удлинено {longer}");
             }
         }
 
