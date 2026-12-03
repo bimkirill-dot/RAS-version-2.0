@@ -3056,7 +3056,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             var across = view.ViewDirection.CrossProduct(along);
             if (across.GetLength() <= Eps) return false;
             across = across.Normalize();
-            var reachMirrored = Reach(view, dim, across, line.Origin, out var counted);
+            var reachMirrored = Reach(view, dim, across, MirroredLine(s, line, Across), out var counted);
             var reachKept = Reach(view, dim, across, line.Origin + shift, out _);
             var both = counted * 2 > total && reachMirrored * mm < 0.5 && reachKept * mm < 0.5;
             var closer = !both && outside && counted * 2 > total && reachKept * mm <= reachMirrored * mm + 0.5;
@@ -3137,7 +3137,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (across.GetLength() > Eps)
                 {
                     across = across.Normalize();
-                    var reachMirrored = Reach(view, dim, across, line.Origin, out var counted);
+                    var reachMirrored = Reach(view, dim, across, MirroredLine(s, line, Across), out var counted);
                     var reachKept = Reach(view, dim, across, line.Origin + shift, out _);
                     info += $"; до элементов: отражённый {reachMirrored * mm:0.#} мм, как на листе {reachKept * mm:0.#} мм (понято ссылок {counted} из {total})";
                     both = counted * 2 > total && reachMirrored * mm < 0.5 && reachKept * mm < 0.5;
@@ -3472,6 +3472,18 @@ namespace RASv2.BlockMirrorRotation.Revit
                 worst = Math.Max(worst, d);
             }
             return worst;
+        }
+
+        /// <summary>
+        /// Точка отражённой размерной линии: отражённое место прежней линии (туда её и ставит Place), а не место, где её оставил
+        /// Revit. 03.12.2026, лист 42: цепочка «3275 / 3250 / 3175…» по стенам СЖм-8, 9, 11, 13 — Revit оставил линию внизу в
+        /// 9 мм от прежней, «отражённый до элементов» мерился оттуда (178 мм против 169) — цепочка осталась внизу, а её стены
+        /// ушли наверх (разработчик: «размеры за стенами идут»).
+        /// </summary>
+        private XYZ MirroredLine(DimensionState s, Line line, Func<XYZ, XYZ> across)
+        {
+            if (s.LinePoint == null) return line.Origin;
+            return line.Origin + across(Map(s.LinePoint) - line.Origin);
         }
 
         /// <summary>Аннотация нескольких стержней, которой принадлежит размер; нет — null.</summary>
