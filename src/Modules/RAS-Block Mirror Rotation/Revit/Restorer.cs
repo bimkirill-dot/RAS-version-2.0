@@ -1208,6 +1208,40 @@ namespace RASv2.BlockMirrorRotation.Revit
             var pair = plans.FirstOrDefault(x => x.Value.Marks.Any(m => m.Id == viewer.Id));
             if (pair.Key == null) return;
             One(pair.Key, viewer.Id, "значок разреза «" + section.Name + "» на плане", () => MarksOn(pair.Key, pair.Value, all, s => s.Id == section.Id));
+            // у каждого плана своё положение значка (своя длина), Revit при отражении сдвигает их по-разному, а двигается значок
+            // сразу на всех: другой план, где значок после сдвига не на месте (3 мм листа и больше), — специалисту (03.12.2026,
+            // лист 43: разрез 1-1 −5.700 — по «01 Этаж» на 29,3 мм, на «+4.100 +7.100» значок ушёл на размеры «100 / 200»;
+            // не двигать — на «01 Этаж» он на рамке листа, на листах 6 и 7 хуже обоим планам)
+            var offs = new List<string>();
+            foreach (var p in plans.Where(x => !x.Key.Id.Equals(pair.Key.Id) && x.Value.Marks.Any(m => m.Id == viewer.Id)))
+            {
+                var a = PlanMarkAlong(p.Key, p.Value, viewer, section);
+                if (a == null) continue;
+                offs.Add($"«{p.Key.Name}» {a.Value:0.#}");
+                if (Math.Abs(a.Value) >= 3)
+                    _report.Add(p.Key, viewer.Id, "марка разреза «" + section.Name + "»",
+                                $"вдоль линии в {a.Value:0.#} мм листа от места до отражения: на других планах этот значок Revit сдвинул иначе, " +
+                                "а двигается он сразу на всех — проверьте");
+            }
+            if (offs.Count > 0)
+                _report.Debug.Add($"разрез | {section.Name} | значок по плану «{pair.Key.Name}»; на других планах от места «до» после сдвига: {string.Join(", ", offs)} мм листа");
+        }
+
+        /// <summary>
+        /// Насколько значок разреза на плане вдоль своей линии от отражённого места «до» (мм листа), как в MarksOn; места «до» нет —
+        /// null.
+        /// </summary>
+        private double? PlanMarkAlong(ViewPlan plan, ViewState state, Element viewer, ViewSection section)
+        {
+            var was = state.Marks.FirstOrDefault(m => m.Id == viewer.Id);
+            var bb = viewer.get_BoundingBox(plan);
+            if (was?.Box == null || bb == null) return null;
+            var line = section.ViewDirection.CrossProduct(plan.ViewDirection);
+            if (line.GetLength() < 0.5) return null;
+            line = line.Normalize();
+            var mm = 304.8 / Math.Max(1, plan.Scale);
+            var expected = AcrossDrawing(plan, state, was.Box, line, Map((was.Box[0] + was.Box[1]) / 2), "", mm, false);
+            return (bb.Transform.OfPoint((bb.Min + bb.Max) / 2) - expected).DotProduct(line) * mm;
         }
 
         /// <summary>
@@ -1317,7 +1351,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// — на размеры (03.12.2026, мостом: лист 42, разрез 2-2 — подпись «2» на нижних цепочках, верхней нет). Линия, конец
         /// которой в чертеже (режет свою стену), и линия вдоль оси отражения — на отражённом месте, как было.
         /// </summary>
-        private XYZ AcrossDrawing(View view, ViewState state, XYZ[] box, XYZ line, XYZ expected, string head, double mm)
+        private XYZ AcrossDrawing(View view, ViewState state, XYZ[] box, XYZ line, XYZ expected, string head, double mm, bool log = true)
         {
             // только на планах: там ряды размеров по осям и кружки осей остаются на своих сторонах листа; на разрезах и фасадах
             // отражённое место верное (03.12.2026, прогон 14–41: марки 1-1 на разрезах листов 14–28, 41 съезжали на отметки)
@@ -1347,7 +1381,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (a > d0 - mmFt || b < d1 + mmFt) return expected;
             // середина значка — зеркально внутри чертежа: d0 + d1 − середина
             var shift = d0 + d1 - (a + b);
-            _report.Debug.Add(head + $"линия через весь чертёж, отражение её перевернуло — как на листе: от отражённого места {shift * mm:0.#} мм листа вдоль линии " +
+            if (log) _report.Debug.Add(head + $"линия через весь чертёж, отражение её перевернуло — как на листе: от отражённого места {shift * mm:0.#} мм листа вдоль линии " +
                               $"(концы снаружи чертежа на {(d0 - a) * mm:0.#} и {(b - d1) * mm:0.#} мм — станут {(b - d1) * mm:0.#} и {(d0 - a) * mm:0.#})");
             return expected + line * shift;
         }
@@ -5536,7 +5570,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var move = moving == null ? null : SheetLayout.Escape(moving, items, 10, 1, 0.5);
                 if (move == null || !elements.TryGetValue(moving.Key, out var el))
                 {
-                    if (moving == null && DimTextAsBefore(view, c, items, dimTexts, r, u, mm)) continue;
+                    if (moving == null && DimTextAsBefore(view, c, items, dimTexts, r, u, mm, flipX, flipY)) continue;
                     left.Add(c);
                     continue;
                 }
@@ -5594,7 +5628,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     if (!Near(a.Now, b.Now) || Near(a.Before.Value, b.Before.Value) || SheetLayout.Kept(a, b, flipX, flipY, 1.5)) continue;
                     if (clashes.Any(c => (ReferenceEquals(c.A, a) && ReferenceEquals(c.B, b)) || (ReferenceEquals(c.A, b) && ReferenceEquals(c.B, a)))) continue;
                     var pair = new LayoutClash { A = a, B = b };
-                    if (!DimTextAsBefore(view, pair, items, dimTexts, r, u, mm, true)) left.Add(pair);
+                    if (!DimTextAsBefore(view, pair, items, dimTexts, r, u, mm, flipX, flipY, true)) left.Add(pair);
                 }
             // в итог — только последняя проверка (после сохранения вида), иначе строки дважды
             if (report)
@@ -5614,7 +5648,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// </summary>
         private bool DimTextAsBefore(View view, LayoutClash c, List<LayoutItem> items,
                                      Dictionary<string, Tuple<Dimension, int, double, double, string, double, bool>> dimTexts, XYZ r, XYZ u, double mm,
-                                     bool near = false)
+                                     bool flipX, bool flipY, bool near = false)
         {
             bool Hits(SheetBox x, SheetBox y) => near ? Near(x, y) : x.Overlaps(y, 0.5);
             // сдвиг надписи от начала сегмента сейчас против того, что был на листе до отражения (мм листа)
@@ -5660,7 +5694,82 @@ namespace RASv2.BlockMirrorRotation.Revit
                                   $"(сдвиг ({(want - was).DotProduct(r) * mm:0.#}; {(want - was).DotProduct(u) * mm:0.#}) мм листа)");
                 return true;
             }
+            foreach (var item in order)
+                if (DimTextsMirrored(view, item, ReferenceEquals(item, c.A) ? c.B : c.A, items, dimTexts, r, u, mm, flipX, flipY, Hits))
+                    return true;
             return false;
+        }
+
+        /// <summary>
+        /// Вынесенные числа размера (сдвинуты от линии больше чем на высоту текста) налезли, и «как на листе» не помогло — все
+        /// вынесенные числа этого размера отражённо, вместе с чертежом: сдвиг от начала сегмента, как до отражения, отражённый по
+        /// листу (03.12.2026, лист 42, узел СЖм-4 / СЖм-22: «лесенка» «400 / 100 / 200» и «300» горизонтальной цепочки остались
+        /// под линией, как на листе, а чертёж перевернулся — легли на «150», «1400», «2300»). Налезание должно уйти, новых — нет;
+        /// иначе — ничего не двигается.
+        /// </summary>
+        private bool DimTextsMirrored(View view, LayoutItem item, LayoutItem other, List<LayoutItem> items,
+                                      Dictionary<string, Tuple<Dimension, int, double, double, string, double, bool>> dimTexts, XYZ r, XYZ u, double mm,
+                                      bool flipX, bool flipY, Func<SheetBox, SheetBox, bool> hits)
+        {
+            if (!flipX && !flipY) return false;
+            var dim = dimTexts[item.Key].Item1;
+            if (!dim.IsValidObject || !(dim.Curve is Line line)) return false;
+            var along = line.Direction;
+            var acrossR = Math.Abs(along.DotProduct(r)) < 0.7;
+            var prefix = "р" + RevitCompat.Value(dim.Id) + ".";
+            var plan = new List<Tuple<LayoutItem, DimensionSegment, XYZ, SheetBox>>();
+            foreach (var x in items.Where(x => x.Key.StartsWith(prefix) && dimTexts.ContainsKey(x.Key)))
+            {
+                var d = dimTexts[x.Key];
+                // вынесенное: поперёк линии дальше полутора высот текста или вдоль — дальше высоты (на выноске: «300» у
+                // СЖм-4 — над линией, как обычно, но в стороне); иначе — на своём обычном месте, не трогать
+                var across = acrossR ? d.Item3 : d.Item4;
+                var alongOff = acrossR ? d.Item4 : d.Item3;
+                if (Math.Abs(across) <= d.Item6 * 1.5 && Math.Abs(alongOff) <= d.Item6) continue;
+                var seg = dim.NumberOfSegments == 0 ? null : dim.Segments.get_Item(d.Item2);
+                var origin = seg != null ? seg.Origin : dim.Origin;
+                var now = seg != null ? Try(() => seg.TextPosition) : Try(() => dim.TextPosition);
+                if (origin == null || now == null) continue;
+                var want = origin + r * (flipX ? -d.Item3 : d.Item3) + u * (flipY ? -d.Item4 : d.Item4);
+                want = want + view.ViewDirection * (now - want).DotProduct(view.ViewDirection);
+                plan.Add(Tuple.Create(x, seg, want, Box(TextAround(want, r, u, d.Item5, d.Item6, d.Item7), r, u, mm)));
+            }
+            var mine = plan.FirstOrDefault(p => ReferenceEquals(p.Item1, item));
+            if (mine == null || hits(mine.Item4, other.Now)) return false;
+            var moved = new HashSet<LayoutItem>(plan.Select(p => p.Item1));
+            foreach (var p in plan)
+            {
+                var bad = items.FirstOrDefault(x => !moved.Contains(x) && p.Item4.Overlaps(x.Now, 0.5) && !p.Item1.Now.Overlaps(x.Now, 0.5));
+                if (bad != null || plan.Any(q => !ReferenceEquals(p, q) && p.Item4.Overlaps(q.Item4, 0.5))) return false;
+            }
+            var done = new List<Tuple<DimensionSegment, XYZ>>();
+            try
+            {
+                foreach (var p in plan)
+                {
+                    var was = p.Item2 != null ? p.Item2.TextPosition : dim.TextPosition;
+                    if (p.Item2 != null) p.Item2.TextPosition = p.Item3;
+                    else dim.TextPosition = p.Item3;
+                    done.Add(Tuple.Create(p.Item2, was));
+                }
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                // не принял — всё назад
+                foreach (var b in done)
+                    try
+                    {
+                        if (b.Item1 != null) b.Item1.TextPosition = b.Item2;
+                        else dim.TextPosition = b.Item2;
+                    }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                return false;
+            }
+            foreach (var p in plan) p.Item1.Now = p.Item4;
+            _report.ClashesMoved++;
+            _report.Debug.Add($"проверка листа | {view.Name} | {item.What} налезал на {other.What} — вынесенные числа размера " +
+                              $"{RevitCompat.Value(dim.Id)} ({string.Join(", ", plan.Select(p => p.Item1.What))}) отражённо, вместе с чертежом");
+            return true;
         }
 
         /// <summary>Надписи вплотную: на одной строке (перекрытие поперёк больше 0,5 мм) и между ними меньше 1 мм листа.</summary>
