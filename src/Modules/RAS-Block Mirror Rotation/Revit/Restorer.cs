@@ -1282,6 +1282,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                         continue;
                     }
                     line = line.Normalize();
+                    expected = AcrossDrawing(state, was.Box, line, expected, head, mm);
                     double Along()
                     {
                         var bb = viewer.get_BoundingBox(view);
@@ -1301,6 +1302,45 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 _report.Debug.Add($"марка на разрезе | {view.Name} | не разобрана — {ex.Message.Split('\n')[0]}");
             }
+        }
+
+        /// <summary>
+        /// Линия разреза через весь чертёж (до отражения оба конца значка снаружи чертежа вдоль линии), а отражение
+        /// переворачивает её: значок — как на листе, концы на тех же сторонах и на том же расстоянии от края чертежа, что до
+        /// отражения. Отражённое место меняет эти расстояния местами: у несимметричной линии один конец уходил за край вида, другой
+        /// — на размеры (03.12.2026, мостом: лист 42, разрез 2-2 — подпись «2» на нижних цепочках, верхней нет). Линия, конец
+        /// которой в чертеже (режет свою стену), и линия вдоль оси отражения — на отражённом месте, как было.
+        /// </summary>
+        private XYZ AcrossDrawing(ViewState state, XYZ[] box, XYZ line, XYZ expected, string head, double mm)
+        {
+            if (state.Model == null || state.Right == null || state.Up == null || box == null) return expected;
+            // отражение переворачивает линию: образ её направления — против неё
+            var o = MapModel(XYZ.Zero);
+            var l = MapModel(line);
+            if (o == null || l == null || (l - o).DotProduct(line) > -0.9) return expected;
+            // чертёж (габарит модели на виде до отражения) и значок «до» — отражённые, вдоль линии
+            var drawing = new List<double>();
+            foreach (var x in new[] { state.Model[0], state.Model[1] })
+                foreach (var y in new[] { state.Model[2], state.Model[3] })
+                {
+                    var c = MapModel(state.Right * x + state.Up * y);
+                    if (c != null) drawing.Add(c.DotProduct(line));
+                }
+            var mark = new List<double>();
+            for (var k = 0; k < 8; k++)
+            {
+                var c = MapModel(new XYZ((k & 1) == 0 ? box[0].X : box[1].X, (k & 2) == 0 ? box[0].Y : box[1].Y, (k & 4) == 0 ? box[0].Z : box[1].Z));
+                if (c != null) mark.Add(c.DotProduct(line));
+            }
+            if (drawing.Count < 4 || mark.Count < 8) return expected;
+            double d0 = drawing.Min(), d1 = drawing.Max(), a = mark.Min(), b = mark.Max();
+            var mmFt = 1 / mm;
+            if (a > d0 - mmFt || b < d1 + mmFt) return expected;
+            // середина значка — зеркально внутри чертежа: d0 + d1 − середина
+            var shift = d0 + d1 - (a + b);
+            _report.Debug.Add(head + $"линия через весь чертёж, отражение её перевернуло — как на листе: от отражённого места {shift * mm:0.#} мм листа вдоль линии " +
+                              $"(концы снаружи чертежа на {(d0 - a) * mm:0.#} и {(b - d1) * mm:0.#} мм — станут {(b - d1) * mm:0.#} и {(d0 - a) * mm:0.#})");
+            return expected + line * shift;
         }
 
         /// <summary>
@@ -5265,11 +5305,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var vb = Snapshot.BoxOf(viewer, view);
                 if (vb == null) continue;
                 var whole = Now(Corners8(vb));
-                var ends = whole.Width <= 24 ? new[] { whole } : new[]
-                {
-                    new SheetBox(whole.X0, whole.Y0, whole.X0 + 12, whole.Y1),
-                    new SheetBox(whole.X1 - 12, whole.Y0, whole.X1, whole.Y1)
-                };
+                var ends = MarkEnds(whole);
                 var vname = viewer.get_Parameter(BuiltInParameter.VIEW_NAME)?.AsString() ?? viewer.Name;
                 // до отражения — концы прежней марки (картинка отражена: левый конец теперь — бывший правый); не запомнено (на
                 // планах места значков не запоминаются) — налезание на неё не считается новым, как у всего без места до отражения
@@ -5279,12 +5315,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                 if (wm?.Box != null)
                 {
                     var wb = Before(Corners8(wm.Box));
-                    was = wb.Width <= 24 ? new[] { wb } : new[]
-                    {
-                        new SheetBox(wb.X0, wb.Y0, wb.X0 + 12, wb.Y1),
-                        new SheetBox(wb.X1 - 12, wb.Y0, wb.X1, wb.Y1)
-                    };
-                    if (was.Length == 2 && MapVector(state.Right).DotProduct(r) < 0) was = new[] { was[1], was[0] };
+                    was = MarkEnds(wb);
+                    // картинка отражена вдоль линии — бывший первый конец теперь второй
+                    var alongX = wb.Width >= wb.Height;
+                    if (was.Length == 2 && (alongX ? MapVector(state.Right).DotProduct(r) < 0 : MapVector(state.Up).DotProduct(u) < 0))
+                        was = new[] { was[1], was[0] };
                     if (was.Length != ends.Length) was = null;
                 }
                 for (var i = 0; i < ends.Length; i++)
@@ -5357,6 +5392,19 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Add(view, null, c.A.What, "налезает на " + c.B.What + " (до отражения не налезали) — проверьте");
             }
             _report.Debug.Add($"проверка листа | {view.Name} | надписей {items.Count}, новых налезаний {clashes.Count}, отодвинуто {clashes.Count - left.Count}, осталось {left.Count}");
+        }
+
+        /// <summary>
+        /// Концы марки разреза (стрелка, полка, цифра — 12 мм листа) вдоль её длинной стороны: линия марки идёт через весь вид, и
+        /// по габариту целиком на неё «налезало» всё, что её пересекает. Вертикальная линия — концы снизу и сверху (03.12.2026,
+        /// листы 42–46: разрез 2-2 через весь план — 96 ложных «налезает», раньше концы брались только по ширине).
+        /// </summary>
+        private static SheetBox[] MarkEnds(SheetBox b)
+        {
+            if (Math.Max(b.Width, b.Height) <= 24) return new[] { b };
+            return b.Width >= b.Height
+                ? new[] { new SheetBox(b.X0, b.Y0, b.X0 + 12, b.Y1), new SheetBox(b.X1 - 12, b.Y0, b.X1, b.Y1) }
+                : new[] { new SheetBox(b.X0, b.Y0, b.X1, b.Y0 + 12), new SheetBox(b.X0, b.Y1 - 12, b.X1, b.Y1) };
         }
 
         private static string Safe2(Func<string> get)
