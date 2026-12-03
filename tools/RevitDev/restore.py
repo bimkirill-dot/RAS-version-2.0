@@ -184,6 +184,25 @@ if watch:
             probe.append(u'изменены {0} в «{1}»'.format(changed_, u'; '.join(e.GetTransactionNames())))
     watchHandler = EventHandler[DocumentChangedEventArgs](_changed)
     doc.Application.DocumentChanged += watchHandler
+# предупреждения, дошедшие до Revit мимо обработчиков операций (окна у человека), — счёт и удаление, как в MirrorApp
+from System import EventHandler as _EH
+from Autodesk.Revit.DB.Events import FailuresProcessingEventArgs
+from Autodesk.Revit.DB import FailureSeverity
+_late = {}
+
+
+def _failures(sender, e):
+    fa = e.GetFailuresAccessor()
+    if not fa.GetDocument().Equals(doc):
+        return
+    for m in fa.GetFailureMessages():
+        if m.GetSeverity() != FailureSeverity.Warning:
+            continue
+        key = u'{0} | {1}'.format(m.GetDescriptionText(), u'; '.join(e.GetFailuresAccessor().GetTransactionName() for _ in [0]))
+        _late[key] = _late.get(key, 0) + 1
+        fa.DeleteWarning(m)
+failHandler = _EH[FailuresProcessingEventArgs](_failures)
+doc.Application.FailuresProcessing += failHandler
 try:
     # оси переименовываются, как делает разработчик (01.12.2026: «мы и так оси переназываем, чтобы снизу вверх шли А Б В»);
     # rename: false — без переименования
@@ -218,6 +237,9 @@ try:
         except Exception as ex:
             probe.append(u'{0}: {1}'.format(pid, ex))
 finally:
+    doc.Application.FailuresProcessing -= failHandler
+    for k, v in sorted(_late.items(), key=lambda x: -x[1]):
+        probe.append(u'предупреждение мимо операции: {0} — {1}'.format(k, v))
     if watchHandler is not None:
         doc.Application.DocumentChanged -= watchHandler
     if args.get('keep'):

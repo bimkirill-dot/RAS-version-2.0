@@ -379,6 +379,24 @@ namespace RASv2.BlockMirrorRotation
                 var progress = new ProgressWindow("Восстанавливаю оформление", views.Count);
                 new WindowInteropHelper(progress).Owner = app.MainWindowHandle;
                 progress.Show();
+                // предупреждения Revit на всё время возврата — без окон: обработчик операции их не все видит, часть Revit
+                // присылает уже при сохранении (03.12.2026, разработчик: «снова не подавляются» — окна «опорные элементы
+                // некорректны», «зависимости не выполняются» при обработчике у каждой операции)
+                var quiet = new Dictionary<string, int>();
+                void OnRestoreFailures(object sender, FailuresProcessingEventArgs e)
+                {
+                    var fa = e.GetFailuresAccessor();
+                    if (!fa.GetDocument().Equals(doc)) return;
+                    foreach (var m in fa.GetFailureMessages())
+                    {
+                        if (m.GetSeverity() != FailureSeverity.Warning) continue;
+                        var text = (m.GetDescriptionText() ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+                        quiet.TryGetValue(text, out var n);
+                        quiet[text] = n + 1;
+                        fa.DeleteWarning(m);
+                    }
+                }
+                app.Application.FailuresProcessing += OnRestoreFailures;
                 try
                 {
                     using (var group = new TransactionGroup(doc, "RAS: оформление после отражения"))
@@ -402,7 +420,13 @@ namespace RASv2.BlockMirrorRotation
                 }
                 finally
                 {
+                    app.Application.FailuresProcessing -= OnRestoreFailures;
                     progress.Close();
+                }
+                if (quiet.Count > 0)
+                {
+                    journal.AppendLine($"Предупреждения Revit при возврате оформления — {quiet.Values.Sum()} (окно не показано):");
+                    foreach (var w in quiet.OrderByDescending(w => w.Value).Take(15)) journal.AppendLine($"  · {w.Key} — {w.Value}");
                 }
                 RevitLosses.AddRows(doc, p.Snapshot, p.Failures, report);
                 Sheets(doc, report);
