@@ -294,6 +294,8 @@ namespace RASv2.BlockMirrorRotation.Revit
                     SideVotes(view, state);
                     foreach (var dim in state.Dimensions) One(view, dim.Id, null, () => Dimension(view, state, dim));
                     foreach (var dim in state.Dimensions) One(view, dim.Id, null, () => LostTexts(view, dim));
+                    One(view, view.Id, "ряды размеров", () => DimRows(view, state));
+                    _mirroredDims.Clear();
                     // как на листе марки и размеры стоят, как до отражения, — отодвигать нечего
                     if (!_sheet)
                         foreach (var tag in state.Tags) One(view, tag.Id, null, () => Clear(view, state, tag));
@@ -340,7 +342,6 @@ namespace RASv2.BlockMirrorRotation.Revit
                 }
             }
             // и после сохранения вида — Revit мог сдвинуть надписи уже при сохранении
-            if (_placed.Count > 0)
             {
                 using (var t2 = new Transaction(_doc, "RAS: надписи размеров «" + view.Name + "»"))
                 {
@@ -351,6 +352,11 @@ namespace RASv2.BlockMirrorRotation.Revit
                     try
                     {
                         HoldPlaced(view, "после сохранения вида");
+                        // проверка листа — ещё раз по тому, что оставил Revit при сохранении (03.12.2026, листы 42–46: «650» у
+                        // лестниц в конце вида на линии, после сохранения Revit ставил её на выноску к «200» — «200650»)
+                        _doc.Regenerate();
+                        try { Layout(view, state, true); }
+                        catch (Exception ex) { _report.Debug.Add($"проверка листа | {view.Name} | после сохранения не выполнена — {ex.Message.Split('\n')[0]}"); }
                         if (t2.Commit() == TransactionStatus.Committed) CheckPlaced(view);
                     }
                     catch (Exception ex)
@@ -1282,7 +1288,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                         continue;
                     }
                     line = line.Normalize();
-                    expected = AcrossDrawing(state, was.Box, line, expected, head, mm);
+                    expected = AcrossDrawing(view, state, was.Box, line, expected, head, mm);
                     double Along()
                     {
                         var bb = viewer.get_BoundingBox(view);
@@ -1311,8 +1317,11 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// — на размеры (03.12.2026, мостом: лист 42, разрез 2-2 — подпись «2» на нижних цепочках, верхней нет). Линия, конец
         /// которой в чертеже (режет свою стену), и линия вдоль оси отражения — на отражённом месте, как было.
         /// </summary>
-        private XYZ AcrossDrawing(ViewState state, XYZ[] box, XYZ line, XYZ expected, string head, double mm)
+        private XYZ AcrossDrawing(View view, ViewState state, XYZ[] box, XYZ line, XYZ expected, string head, double mm)
         {
+            // только на планах: там ряды размеров по осям и кружки осей остаются на своих сторонах листа; на разрезах и фасадах
+            // отражённое место верное (03.12.2026, прогон 14–41: марки 1-1 на разрезах листов 14–28, 41 съезжали на отметки)
+            if (!(view is ViewPlan)) return expected;
             if (state.Model == null || state.Right == null || state.Up == null || box == null) return expected;
             // отражение переворачивает линию: образ её направления — против неё
             var o = MapModel(XYZ.Zero);
@@ -3154,6 +3163,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             if (!own)
             {
                 _report.DimensionsMirrored++;
+                _mirroredDims.Add(dim.Id);
                 // надписи — по общему правилу, до сдвига линии (сдвиг перенесёт и их, записи догонит Match)
                 info += RevitTexts(view, state, dim, s);
                 // линия — в отражённое место прежней линии: Revit ставил её не туда (лист 21, СЖм-8: цепочки «1460 / 1120 / 1400»,
@@ -5183,7 +5193,131 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// было, — подвижную (марку, текст без выноски) отодвинуть наименьшим сдвигом до 10 мм листа (SheetLayout.Escape),
         /// не вышло — строка итога «налезает». Числа размеров и отметки не двигаются.
         /// </summary>
-        private void Layout(View view, ViewState state)
+        // размеры вида, отражённые вместе с элементами (Dimension → !own) — для рядов размеров (DimRows)
+        private readonly HashSet<ElementId> _mirroredDims = new HashSet<ElementId>();
+
+        /// <summary>
+        /// Ряды размеров: размер, отражённый вместе с элементами, встал вплотную (ближе 4 мм листа) к параллельному ряду, который
+        /// перекрывает его по длине, а до отражения их линии так близко не стояли, — наружу от чертежа, за крайний ряд этой
+        /// стороны, с шагом между рядами этой стороны (нет — 8 мм листа). Ряды как на листе (по осям) не трогаются (03.12.2026,
+        /// лист 42: цепочка стены «4550 / 1550 / 2100…», бывшая сверху, после отражения легла внизу между стеной и цепочками по
+        /// осям — подписи в соседних строках).
+        /// </summary>
+        private void DimRows(View view, ViewState state)
+        {
+            if (_mirroredDims.Count == 0 || state.Model == null) return;
+            var mm = 304.8 / Math.Max(1, view.Scale);
+            var vd = view.ViewDirection;
+            var befores = state.Dimensions.ToDictionary(d => d.Id, d => d);
+            var all = new FilteredElementCollector(_doc, view.Id).OfClass(typeof(Dimension)).Cast<Dimension>()
+                .Where(d => d.OwnerViewId.Equals(view.Id) && d.DimensionShape == DimensionShape.Linear && d.Curve is Line).ToList();
+            // середина чертежа после отражения
+            var center = XYZ.Zero;
+            var n0 = 0;
+            foreach (var x in new[] { state.Model[0], state.Model[1] })
+                foreach (var y in new[] { state.Model[2], state.Model[3] })
+                {
+                    var c = MapModel(state.Right * x + state.Up * y);
+                    if (c == null) continue;
+                    center += c;
+                    n0++;
+                }
+            if (n0 == 0) return;
+            center /= n0;
+            // вдоль линии размера — от и до (по сегментам)
+            double[] Span(Dimension d, XYZ dir)
+            {
+                var pts = new List<double>();
+                if (d.NumberOfSegments == 0)
+                {
+                    if (d.Value is double v0) { pts.Add(d.Origin.DotProduct(dir) - v0 / 2); pts.Add(d.Origin.DotProduct(dir) + v0 / 2); }
+                }
+                else
+                    foreach (DimensionSegment g in d.Segments)
+                        if (g.Value is double v) { pts.Add(g.Origin.DotProduct(dir) - v / 2); pts.Add(g.Origin.DotProduct(dir) + v / 2); }
+                return pts.Count == 0 ? null : new[] { pts.Min(), pts.Max() };
+            }
+            foreach (var id in _mirroredDims.ToList())
+            {
+                if (!(_doc.GetElement(id) is Dimension a) || !(a.Curve is Line la)) continue;
+                var dir = la.Direction;
+                var n = vd.CrossProduct(dir);
+                if (n.GetLength() < 0.5) continue;
+                n = n.Normalize();
+                var spanA = Span(a, dir);
+                if (spanA == null) continue;
+                var posA = la.Origin.DotProduct(n);
+                var s = Math.Sign(posA - center.DotProduct(n));
+                if (s == 0) continue;
+                befores.TryGetValue(a.Id, out var ba);
+                // ряды той же стороны, перекрывающие по длине
+                var rows = new List<Tuple<Dimension, double>>();
+                Dimension tight = null;
+                foreach (var b in all)
+                {
+                    if (b.Id.Equals(a.Id) || !(b.Curve is Line lb) || Math.Abs(lb.Direction.DotProduct(dir)) < 0.99) continue;
+                    var spanB = Span(b, dir);
+                    if (spanB == null) continue;
+                    var overlap = Math.Min(spanA[1], spanB[1]) - Math.Max(spanA[0], spanB[0]);
+                    if (overlap < 0.2 * Math.Min(spanA[1] - spanA[0], spanB[1] - spanB[0])) continue;
+                    var posB = lb.Origin.DotProduct(n);
+                    if (Math.Sign(posB - center.DotProduct(n)) != s) continue;
+                    rows.Add(Tuple.Create(b, posB));
+                    if (Math.Abs(posB - posA) * mm >= 4) continue;
+                    // до отражения стояли так же близко — пара, не трогать
+                    if (ba?.LinePoint != null && ba.Direction != null && befores.TryGetValue(b.Id, out var bb) && bb.LinePoint != null)
+                    {
+                        var nb = state.Right.CrossProduct(state.Up).CrossProduct(ba.Direction);
+                        if (nb.GetLength() > 0.5 && Math.Abs((ba.LinePoint - bb.LinePoint).DotProduct(nb.Normalize())) * mm < 4) continue;
+                    }
+                    tight = b;
+                }
+                if (tight == null) continue;
+                // шаг рядов этой стороны: наименьший промежуток не меньше 4 мм листа
+                var order = rows.Select(x => s * x.Item2).OrderBy(x => x).ToList();
+                var step = 8 / mm;
+                for (var k = 1; k < order.Count; k++)
+                {
+                    var gap = order[k] - order[k - 1];
+                    if (gap * mm >= 4 && gap < step) step = gap;
+                }
+                // и за кружки осей этой стороны (разработчик, 03.12.2026: «за кружки осей» — лист 42, цепочка стены легла на кружки)
+                var outer = order.Max();
+                foreach (var g in new FilteredElementCollector(_doc, view.Id).OfClass(typeof(Grid)).Cast<Grid>())
+                {
+                    IList<Curve> cs;
+                    try { cs = g.GetCurvesInView(DatumExtentType.ViewSpecific, view); }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
+                    foreach (var c in cs)
+                    {
+                        if (!(c is Line gl) || Math.Abs(gl.Direction.DotProduct(n)) < 0.99) continue;
+                        var at = gl.Origin.DotProduct(dir);
+                        if (at < spanA[0] - 10 / mm || at > spanA[1] + 10 / mm) continue;
+                        for (var e = 0; e < 2; e++)
+                        {
+                            var shown = false;
+                            try { shown = g.IsBubbleVisibleInView(e == 0 ? DatumEnds.End0 : DatumEnds.End1, view); }
+                            catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+                            var bubble = shown ? 10 / mm : 0;
+                            outer = Math.Max(outer, s * c.GetEndPoint(e).DotProduct(n) + bubble);
+                        }
+                    }
+                }
+                var target = outer + step;
+                var delta = target - s * posA;
+                if (delta <= 0) continue;
+                var who = MultiOwner(view, a) ?? (Element)a;
+                var pinned = who.Pinned;
+                if (pinned) who.Pinned = false;
+                ElementTransformUtils.MoveElement(_doc, who.Id, n * (s * delta));
+                if (pinned) who.Pinned = true;
+                _report.DimensionsMoved++;
+                _report.Debug.Add($"ряд размеров | {view.Name} | {RevitCompat.Value(a.Id)} | отражён вплотную к ряду {RevitCompat.Value(tight.Id)} — наружу за крайний ряд и кружки осей, " +
+                                  $"на {delta * mm:0.#} мм листа (шаг рядов {step * mm:0.#} мм)");
+            }
+        }
+
+        private void Layout(View view, ViewState state, bool report = false)
         {
             if (state.Right == null || state.Up == null) return;
             var mm = 304.8 / Math.Max(1, view.Scale);
@@ -5193,6 +5327,9 @@ namespace RASv2.BlockMirrorRotation.Revit
             SheetBox Before(IEnumerable<XYZ> pts) => Box(pts, state.Right, state.Up, mm);
             var items = new List<LayoutItem>();
             var elements = new Dictionary<string, Element>();
+            // надписи размеров: размер, номер сегмента, сдвиг надписи от начала сегмента до отражения (вправо, вверх листа),
+            // подпись, высота текста, вертикальный ли
+            var dimTexts = new Dictionary<string, Tuple<Dimension, int, double, double, string, double, bool>>();
             var texts = state.Texts.ToDictionary(t => t.Id, t => t);
             var tags = state.Tags.ToDictionary(t => t.Id, t => t);
             var dims = state.Dimensions.ToDictionary(t => t.Id, t => t);
@@ -5285,9 +5422,18 @@ namespace RASv2.BlockMirrorRotation.Revit
                             {
                                 if (segs[i].Item2 == null) continue;
                                 SheetBox? before = null;
+                                var dkey = "р" + RevitCompat.Value(dim.Id) + "." + i;
                                 if (pairs != null && pairs[i] >= 0)
-                                    before = Before(TextAround(ds.Texts[pairs[i]].Text, state.Right, state.Up, segs[i].Item3, size, beforeVertical));
-                                items.Add(new LayoutItem { Key = "р" + RevitCompat.Value(dim.Id) + "." + i, What = "размер «" + segs[i].Item3 + "»",
+                                {
+                                    var bt = ds.Texts[pairs[i]];
+                                    before = Before(TextAround(bt.Text, state.Right, state.Up, segs[i].Item3, size, beforeVertical));
+                                    if (vertical == beforeVertical)
+                                    {
+                                        var off = bt.Text - bt.Origin;
+                                        dimTexts[dkey] = Tuple.Create(dim, i, off.DotProduct(state.Right), off.DotProduct(state.Up), segs[i].Item3, size, vertical);
+                                    }
+                                }
+                                items.Add(new LayoutItem { Key = dkey, What = "размер «" + segs[i].Item3 + "»",
                                                            Now = Now(TextAround(segs[i].Item2, r, u, segs[i].Item3, size, vertical)), Before = before });
                             }
                             break;
@@ -5341,6 +5487,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                 var move = moving == null ? null : SheetLayout.Escape(moving, items, 10, 1, 0.5);
                 if (move == null || !elements.TryGetValue(moving.Key, out var el))
                 {
+                    if (moving == null && DimTextAsBefore(view, c, items, dimTexts, r, u, mm)) continue;
                     left.Add(c);
                     continue;
                 }
@@ -5386,12 +5533,93 @@ namespace RASv2.BlockMirrorRotation.Revit
                     left.Add(c);
                 }
             }
-            foreach (var c in left)
+            // надписи размеров вплотную (меньше 1 мм между ними на одной строке) читаются одним числом, а до отражения так не стояли
+            // (03.12.2026, листы 42–46: «200650» у лестниц — «650» Revit поставил на выноску к «200»); габариты не пересекаются —
+            // проверка выше их не видит
+            var dimItems = items.Where(x => x.Key.StartsWith("р") && x.Before.HasValue).ToList();
+            for (var i = 0; i < dimItems.Count; i++)
+                for (var j = i + 1; j < dimItems.Count; j++)
+                {
+                    var a = dimItems[i];
+                    var b = dimItems[j];
+                    if (!Near(a.Now, b.Now) || Near(a.Before.Value, b.Before.Value) || SheetLayout.Kept(a, b, flipX, flipY, 1.5)) continue;
+                    if (clashes.Any(c => (ReferenceEquals(c.A, a) && ReferenceEquals(c.B, b)) || (ReferenceEquals(c.A, b) && ReferenceEquals(c.B, a)))) continue;
+                    var pair = new LayoutClash { A = a, B = b };
+                    if (!DimTextAsBefore(view, pair, items, dimTexts, r, u, mm, true)) left.Add(pair);
+                }
+            // в итог — только последняя проверка (после сохранения вида), иначе строки дважды
+            if (report)
+                foreach (var c in left)
+                {
+                    _report.ClashesLeft++;
+                    _report.Add(view, null, c.A.What, "налезает на " + c.B.What + " (до отражения не налезали) — проверьте");
+                }
+            _report.Debug.Add($"проверка листа{(report ? " после сохранения" : "")} | {view.Name} | надписей {items.Count}, новых налезаний {clashes.Count}, отодвинуто {clashes.Count - left.Count}, осталось {left.Count}");
+        }
+
+        /// <summary>
+        /// Налезание надписей, где подвижной нет (числа размеров): надпись размера — относительно начала своего сегмента так же, как
+        /// стояла на листе до отражения (03.12.2026, лист 42: «200» и «650» у лестницы — до отражения «200» на выноске над «650»,
+        /// после — в строку, «200650»; человек их не двигал, Revit поставил по-другому). Первой — та, что дальше от своего места
+        /// до отражения; налезание не ушло или появилось новое — назад.
+        /// </summary>
+        private bool DimTextAsBefore(View view, LayoutClash c, List<LayoutItem> items,
+                                     Dictionary<string, Tuple<Dimension, int, double, double, string, double, bool>> dimTexts, XYZ r, XYZ u, double mm,
+                                     bool near = false)
+        {
+            bool Hits(SheetBox x, SheetBox y) => near ? Near(x, y) : x.Overlaps(y, 0.5);
+            // сдвиг надписи от начала сегмента сейчас против того, что был на листе до отражения (мм листа)
+            double Moved(LayoutItem x)
             {
-                _report.ClashesLeft++;
-                _report.Add(view, null, c.A.What, "налезает на " + c.B.What + " (до отражения не налезали) — проверьте");
+                var d = dimTexts[x.Key];
+                if (!d.Item1.IsValidObject) return 0;
+                var g = d.Item1.NumberOfSegments == 0 ? null : d.Item1.Segments.get_Item(d.Item2);
+                var o = g != null ? g.Origin : d.Item1.Origin;
+                var tp = g != null ? Try(() => g.TextPosition) : Try(() => d.Item1.TextPosition);
+                if (o == null || tp == null) return 0;
+                return Math.Abs((tp - o).DotProduct(r) * mm - d.Item3 * mm) + Math.Abs((tp - o).DotProduct(u) * mm - d.Item4 * mm);
             }
-            _report.Debug.Add($"проверка листа | {view.Name} | надписей {items.Count}, новых налезаний {clashes.Count}, отодвинуто {clashes.Count - left.Count}, осталось {left.Count}");
+            var order = new[] { c.A, c.B }.Where(x => dimTexts.ContainsKey(x.Key)).OrderByDescending(Moved).ToList();
+            foreach (var item in order)
+            {
+                var d = dimTexts[item.Key];
+                var dim = d.Item1;
+                if (!dim.IsValidObject) continue;
+                var seg = dim.NumberOfSegments == 0 ? null : dim.Segments.get_Item(d.Item2);
+                var origin = seg != null ? seg.Origin : dim.Origin;
+                var was = seg != null ? Try(() => seg.TextPosition) : Try(() => dim.TextPosition);
+                if (origin == null || was == null) continue;
+                var want = origin + r * d.Item3 + u * d.Item4;
+                // глубина вида — как у надписи сейчас
+                want = want + view.ViewDirection * (was - want).DotProduct(view.ViewDirection);
+                var box = Box(TextAround(want, r, u, d.Item5, d.Item6, d.Item7), r, u, mm);
+                var other = ReferenceEquals(item, c.A) ? c.B : c.A;
+                if (Hits(box, other.Now) || items.Any(x => !ReferenceEquals(x, item) && box.Overlaps(x.Now, 0.5) && !item.Now.Overlaps(x.Now, 0.5)))
+                    continue;
+                try
+                {
+                    if (seg != null) seg.TextPosition = want;
+                    else dim.TextPosition = want;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    continue;
+                }
+                item.Now = box;
+                _report.ClashesMoved++;
+                _report.Debug.Add($"проверка листа | {view.Name} | {item.What} налезал на {other.What} — надпись как на листе до отражения " +
+                                  $"(сдвиг ({(want - was).DotProduct(r) * mm:0.#}; {(want - was).DotProduct(u) * mm:0.#}) мм листа)");
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>Надписи вплотную: на одной строке (перекрытие поперёк больше 0,5 мм) и между ними меньше 1 мм листа.</summary>
+        private static bool Near(SheetBox a, SheetBox b)
+        {
+            var x = Math.Min(a.X1, b.X1) - Math.Max(a.X0, b.X0);
+            var y = Math.Min(a.Y1, b.Y1) - Math.Max(a.Y0, b.Y0);
+            return (x > -1 && y > 0.5) || (y > -1 && x > 0.5);
         }
 
         /// <summary>
