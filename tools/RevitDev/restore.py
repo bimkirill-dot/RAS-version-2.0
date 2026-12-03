@@ -176,9 +176,12 @@ if watch:
     from Autodesk.Revit.DB.Events import DocumentChangedEventArgs
 
     def _changed(sender, e):
-        gone_ = [i.Value for i in e.GetDeletedElementIds() if i.Value in watch]
+        gone_ = [int(i.Value) for i in e.GetDeletedElementIds() if int(i.Value) in watch]
         if gone_:
             probe.append(u'удалены {0} в «{1}»'.format(gone_, u'; '.join(e.GetTransactionNames())))
+        changed_ = [int(i.Value) for i in e.GetModifiedElementIds() if int(i.Value) in watch]
+        if changed_:
+            probe.append(u'изменены {0} в «{1}»'.format(changed_, u'; '.join(e.GetTransactionNames())))
     watchHandler = EventHandler[DocumentChangedEventArgs](_changed)
     doc.Application.DocumentChanged += watchHandler
 try:
