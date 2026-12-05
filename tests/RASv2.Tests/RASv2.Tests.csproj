@@ -39,6 +39,11 @@
     <Compile Include="..\..\src\Modules\RAS-Block Mirror Rotation\Logic\*.cs" LinkBase="BlockMirrorRotation" />
   </ItemGroup>
 
+  <!-- RAS-Rebar Records: файл записей, поиск и порядок видов, ползунок — без Revit, под обе версии -->
+  <ItemGroup>
+    <Compile Include="..\..\src\Modules\RAS-Rebar Records\Logic\*.cs" LinkBase="RebarRecords" />
+  </ItemGroup>
+
   <!-- логика RAS-Model History: модуль пока только для Revit 2026 (.NET 8) -->
   <ItemGroup Condition="'$(RevitVersion)' == '2026'">
     <Compile Include="$(MhDir)Tracking\ChangeRecord.cs" Link="ModelHistory\ChangeRecord.cs" />

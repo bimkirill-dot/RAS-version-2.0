@@ -1,0 +1,91 @@
+<Window x:Class="RASv2.RebarRecords.UI.AnalysisWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Анализ" Width="860" Height="760" MinWidth="600" MinHeight="480" ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False" Background="{DynamicResource Bg}" Foreground="{DynamicResource Fg}" FontFamily="Segoe UI" FontSize="13">
+<Grid Margin="20,14,20,16">
+    <!-- «Анализ»: виды с лишними записями (сверху) и стержни выбранного вида — где они на самом деле видны (снизу).
+         Раскладка — Claude (05.12.2026), в стиле «Выбора видов». -->
+    <Grid.Resources>
+        <DataTemplate x:Key="ViewTemplate">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Right" Text="{Binding ExtraText}" Width="110" TextAlignment="Right" VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Kind}" Foreground="{DynamicResource Muted}" FontSize="12"
+                           Margin="12,0,0,0" VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Note}" Foreground="{DynamicResource Error}" FontSize="12"
+                           Margin="12,0,0,0" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Name}" />
+            </DockPanel>
+        </DataTemplate>
+        <DataTemplate x:Key="BarTemplate">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="2*" />
+                    <ColumnDefinition Width="3*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Bar}" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" ToolTip="{Binding Bar}" />
+                <TextBlock Grid.Column="1" Text="{Binding VisibleOn}" TextTrimming="CharacterEllipsis" ToolTip="{Binding VisibleOnAll}" />
+            </Grid>
+        </DataTemplate>
+    </Grid.Resources>
+    <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="2*" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="3*" />
+        <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <TextBlock Text="Результаты анализа" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10" />
+
+    <Border Grid.Row="2" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="4">
+        <DockPanel>
+            <Border DockPanel.Dock="Top" Background="{DynamicResource Row}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1"
+                    Padding="8,4,22,4">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="Лишних записей" Width="110" TextAlignment="Right" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Muted}" />
+                    <TextBlock Text="Вид" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" />
+                </DockPanel>
+            </Border>
+            <ListBox x:Name="ViewList" ItemTemplate="{StaticResource ViewTemplate}" ItemContainerStyle="{DynamicResource RebarRecords.PickRow}"
+                     Background="Transparent" BorderThickness="0" SelectionMode="Single"
+                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                     ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+        </DockPanel>
+    </Border>
+
+    <TextBlock x:Name="BarsTitle" Grid.Row="3" FontWeight="SemiBold" Margin="0,12,0,6" TextTrimming="CharacterEllipsis" />
+
+    <Border Grid.Row="4" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="4">
+        <DockPanel>
+            <Border DockPanel.Dock="Top" Background="{DynamicResource Row}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1"
+                    Padding="8,4,22,4">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="2*" />
+                        <ColumnDefinition Width="3*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Стержень (здесь не виден)" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" />
+                    <TextBlock Grid.Column="1" Text="Где виден и записан" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" />
+                </Grid>
+            </Border>
+            <ListBox x:Name="BarList" ItemTemplate="{StaticResource BarTemplate}" ItemContainerStyle="{DynamicResource RebarRecords.PickRow}"
+                     Background="Transparent" BorderThickness="0" SelectionMode="Extended"
+                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                     ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+        </DockPanel>
+    </Border>
+
+    <DockPanel Grid.Row="5" Margin="0,16,0,0">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+            <Button x:Name="Mark" Content="Отметить только эти виды" Style="{DynamicResource PrimaryButton}"
+                    ToolTip="В «Выборе видов» галочки останутся только у видов из этого списка" />
+            <Button x:Name="Report" Content="Отчёт" Margin="8,0,0,0" ToolTip="Весь список — текстовым файлом" />
+            <Button x:Name="CloseButton" Content="Закрыть" Margin="8,0,0,0" IsCancel="True" />
+        </StackPanel>
+        <TextBlock x:Name="Footer" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0" />
+    </DockPanel>
+</Grid>
+</Window>
