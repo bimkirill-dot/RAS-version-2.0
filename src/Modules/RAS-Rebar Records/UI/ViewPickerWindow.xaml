@@ -1,0 +1,78 @@
+<Window x:Class="RASv2.RebarRecords.UI.ViewPickerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Выбор видов" Width="660" Height="740" MinWidth="620" MinHeight="420" ResizeMode="CanResizeWithGrip"
+        ShowInTaskbar="False" Background="{DynamicResource Bg}" Foreground="{DynamicResource Fg}" FontFamily="Segoe UI" FontSize="13">
+<Grid Margin="20,14,20,16">
+    <!-- «Выбор видов» — по рисунку разработчика 04.12.2026: заголовок, поиск, список видов с галочками, «Все», «Ни одного»,
+         «Скрыть невыбранные», внизу слева «Справка», справа «Очистить» (было «Запуск»), «Восстановить», «Анализ», «Отмена» (разработчик 05.12.2026). Образцы и кисти — общие ядра и RecordsStyles. -->
+    <Grid.Resources>
+        <DataTemplate x:Key="ViewRowTemplate">
+            <DockPanel LastChildFill="True">
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Kind}" Foreground="{DynamicResource Muted}" FontSize="12"
+                           Margin="12,0,0,0" VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Busy}" Foreground="{DynamicResource Error}" FontSize="12"
+                           Margin="12,0,0,0" VerticalAlignment="Center" />
+                <CheckBox IsChecked="{Binding Checked, Mode=OneWay}" Focusable="False" Margin="0,0,8,0" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Name}" />
+            </DockPanel>
+        </DataTemplate>
+    </Grid.Resources>
+    <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <TextBlock Text="Выбор видов" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10" />
+
+    <!-- поиск: подсказка серым, пока поле пустое и не в фокусе; справа — сколько отмечено -->
+    <Grid Grid.Row="1" Margin="0,0,0,10">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" MaxWidth="360" />
+            <ColumnDefinition Width="*" MinWidth="120" />
+        </Grid.ColumnDefinitions>
+        <TextBox x:Name="Search" />
+        <TextBlock x:Name="SearchHint" Text="Поиск" Foreground="{DynamicResource Muted}" Margin="9,0,0,0"
+                   VerticalAlignment="Center" IsHitTestVisible="False" />
+        <TextBlock x:Name="Count" Grid.Column="1" Foreground="{DynamicResource Muted}" HorizontalAlignment="Right"
+                   VerticalAlignment="Center" Margin="12,0,0,0" />
+    </Grid>
+
+    <Border Grid.Row="2" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="4" Padding="0,4">
+        <Grid>
+            <ListBox x:Name="Views" ItemTemplate="{StaticResource ViewRowTemplate}" ItemContainerStyle="{DynamicResource RebarRecords.PickRow}"
+                     SelectionMode="Extended" Background="Transparent" BorderThickness="0"
+                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                     ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+            <TextBlock x:Name="Empty" Text="Ничего не найдено" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center"
+                       VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False" />
+        </Grid>
+    </Border>
+
+    <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,10,0,0">
+        <Button x:Name="All" Content="Все" MinWidth="70"
+                ToolTip="Отметить все виды в списке (при поиске — только найденные)" />
+        <Button x:Name="None" Content="Ни одного" Margin="8,0,0,0"
+                ToolTip="Снять галочки со всех видов в списке (при поиске — только с найденных)" />
+        <CheckBox x:Name="HideUnchecked" Content="Скрыть невыбранные" Margin="16,0,0,0"
+                  ToolTip="Показать в списке только отмеченные виды" />
+    </StackPanel>
+
+    <!-- «Справка» — слева, остальные — справа: «Очистить», «Восстановить», «Анализ», «Отмена» (разработчик 05.12.2026) -->
+    <DockPanel Grid.Row="4" Margin="0,16,0,0">
+        <Button x:Name="Help" Content="Справка" DockPanel.Dock="Left" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="Run" Content="Очистить" Style="{DynamicResource PrimaryButton}"
+                    ToolTip="Убрать лишние записи на отмеченных видах. Перед очисткой — подсчёт, вопрос «Очистить?» и файл записей" />
+            <Button x:Name="Restore" Content="Восстановить" Margin="8,0,0,0"
+                    ToolTip="Вернуть записи из файла записей стержням, которые сейчас видны на отмеченных видах (ничего не отмечено — на всех)" />
+            <Button x:Name="Analyze" Content="Анализ" Margin="8,0,0,0"
+                    ToolTip="Найти, на каких видах есть лишние записи, — у отмеченных видов (ничего не отмечено — у всех). Модель не меняется" />
+            <Button x:Name="Cancel" Content="Отмена" Margin="8,0,0,0" IsCancel="True" />
+        </StackPanel>
+    </DockPanel>
+</Grid>
+</Window>

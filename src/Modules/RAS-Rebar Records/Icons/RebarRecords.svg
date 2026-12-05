@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- записи арматуры: вид со стержнями и ластик цветом отдела -->
+  <rect x="5" y="5" width="20" height="18" rx="2" fill="#FFFFFF" stroke="#39424E" stroke-width="2"/>
+  <line x1="10" y1="11" x2="20" y2="11" stroke="#39424E" stroke-width="3" stroke-linecap="round"/>
+  <line x1="10" y1="17" x2="16" y2="17" stroke="#39424E" stroke-width="3" stroke-linecap="round"/>
+  <polygon points="17,25 23,19 28,24 22,30" fill="#2F6FED" stroke="#2F6FED" stroke-width="2" stroke-linejoin="round"/>
+  <line x1="20" y1="22" x2="25" y2="27" stroke="#F7F8FA" stroke-width="2" stroke-linecap="round"/>
+</svg>

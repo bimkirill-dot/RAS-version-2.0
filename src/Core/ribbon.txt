@@ -35,6 +35,7 @@
 ModelHistory = только тест
 ClashAnalysis = работает
 SheetManager = работает
+RebarRecords = работает
 
 {Люди}
 BIM = Poletayev_BIM
@@ -58,3 +59,5 @@ ClashAnalysis.LinkedId подпись="ID элемента связи"
 ClashAnalysis.ExportTasks подпись="Задачи выгрузки" доступна="Poletayev_BIM"
 [Менеджер листов]
 SheetManager.Sign подпись="Подпись" доступна="BIM"
+[Арматура]
+RebarRecords.Clean подпись="Записи арматуры" доступна="BIM"

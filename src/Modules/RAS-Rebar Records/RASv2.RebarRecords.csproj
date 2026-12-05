@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Модуль «RAS-Rebar Records» — записи «вида представления» арматуры на видах: анализ, очистка лишних, восстановление из
+    файла (кнопка «Записи арматуры»; MODULE.md, DECISIONS.md модуля). Перенесён из отдельной dll 05.12.2026.
+    Работает только в Revit 2026: под 2023 собирается одно описание модуля (как RAS-Model History). Зависит только от ядра.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>RASv2.RebarRecords</AssemblyName>
+    <RootNamespace>RASv2.RebarRecords</RootNamespace>
+    <UseRevitApi>true</UseRevitApi>
+    <UseWPF>true</UseWPF>
+    <!-- окно хода и выбор файла записей — как в отдельной dll (WinForms) -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <OutputPath>$(RasOut)parts\</OutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- ядро лежит в той же папке сборки — отдельная копия рядом с модулем не нужна -->
+    <ProjectReference Include="..\..\Core\RASv2.Core.csproj" Private="false" />
+    <!-- иконки кнопок: Icons\<имя>32.png и Icons\<имя>16.png, вшиты в сборку (RibbonIcons в ядре) -->
+    <None Remove="Icons\*.png" />
+    <EmbeddedResource Include="Icons\*.png" LogicalName="Icons.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- Revit 2023: только описание модуля -->
+  <ItemGroup Condition="'$(RevitVersion)' == '2023'">
+    <Compile Remove="**\*.cs" />
+    <Compile Include="RebarRecordsModule.cs" />
+    <Page Remove="**\*.xaml" />
+  </ItemGroup>
+
+</Project>
