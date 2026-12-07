@@ -3039,18 +3039,22 @@ namespace RASv2.BlockMirrorRotation.Revit
         private void SideVotes(View view, ViewState state)
         {
             _sideKeep.Clear();
+            _sideSwap.Clear();
             if (state.Model == null || state.Anchor == null || state.Right == null || state.Up == null) return;
             var votes = new List<Tuple<ElementId, int, int, bool>>();
+            // все снаружи чертежа, и по осям тоже, — для обмена сторонами (SideSwap)
+            var all = new List<Tuple<ElementId, int, int, bool>>();
             foreach (var s in state.Dimensions)
             {
                 if (!(_doc.GetElement(s.Id) is Dimension dim) || s.Direction == null) continue;
                 var keep = Decide(view, state, dim, s, out var datum);
-                if (keep == null || datum) continue;
+                if (keep == null) continue;
                 var side = SideBefore(state, s.LinePoint ?? s.Origin);
                 if (side < 0) continue;
                 var axis = Math.Abs(s.Direction.DotProduct(state.Up)) > 0.9 ? 1 : Math.Abs(s.Direction.DotProduct(state.Right)) > 0.9 ? 0 : -1;
                 if (axis < 0) continue;
-                votes.Add(Tuple.Create(s.Id, side, axis, keep.Value));
+                all.Add(Tuple.Create(s.Id, side, axis, keep.Value));
+                if (!datum) votes.Add(Tuple.Create(s.Id, side, axis, keep.Value));
             }
             foreach (var row in votes.GroupBy(v => v.Item2 * 10 + v.Item3))
             {
@@ -3062,7 +3066,43 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Debug.Add($"ряд размеров | {view.Name} | сторона {list[0].Item2}, {(list[0].Item3 == 1 ? "вертикальные" : "горизонтальные")} | " +
                                   $"как на листе {kept} из {list.Count} — ряд {(rowKeep ? "как на листе" : "отражён")}");
             }
+            SideSwap(view, all);
         }
+
+        // размеры, оставленные бы как на листе, которые уходят на отражённую сторону: на их сторону пришли отражённые с другой
+        private readonly HashSet<ElementId> _sideSwap = new HashSet<ElementId>();
+
+        /// <summary>
+        /// Обмен сторонами на разрезе, который не разворачивался (чертёж отражён слева направо): на сторону, где цепочки
+        /// остаются как на листе, приходят отражённые с другой стороны — тогда и оставленные уходят на отражённую сторону, вместе
+        /// с элементами (07.12.2026, лист 49, развёртки СЖм-1: шаги арматуры справа отразились влево, а цепочки «3000 / 2800 /
+        /// 200…» по перекрытиям и уровням возвращались влево «как на листе» — на них; отметки «+43,540» уже были справа).
+        /// Сторону, куда никто не пришёл, не трогать (листы 5, 6, 41: цепочка «1500 / 1400 / 100» — как на листе, справа знак
+        /// уровня).
+        /// </summary>
+        private void SideSwap(View view, List<Tuple<ElementId, int, int, bool>> all)
+        {
+            if (!DatumsFollow(view)) return;
+            bool Keep(Tuple<ElementId, int, int, bool> x) => _sideKeep.TryGetValue(x.Item1, out var k) ? k : x.Item4;
+            int Opposite(int side) => side ^ 1;
+            foreach (var group in all.GroupBy(x => x.Item3))
+                foreach (var side in group.Select(x => x.Item2).Distinct().ToList())
+                {
+                    var kept = group.Where(x => x.Item2 == side && Keep(x)).ToList();
+                    var incoming = group.Count(x => x.Item2 == Opposite(side) && !Keep(x));
+                    if (kept.Count == 0 || incoming == 0) continue;
+                    foreach (var x in kept) _sideSwap.Add(x.Item1);
+                    _report.Debug.Add($"обмен сторонами | {view.Name} | сторона {side}, {(group.Key == 1 ? "вертикальные" : "горизонтальные")} | " +
+                                      $"как на листе {kept.Count}, с другой стороны пришло отражённых {incoming} — оставленные тоже отражены");
+                }
+        }
+
+        /// <summary>
+        /// Разрез, который не разворачивался обратно: чертёж на нём отражён слева направо вместе с моделью (SideSwap). Планы,
+        /// фасады, развёрнутые виды и сечения сверху вниз — нет.
+        /// </summary>
+        private bool DatumsFollow(View view) =>
+            _turn == null && view is ViewSection && view.ViewType != ViewType.Elevation && Math.Abs(view.ViewDirection.Z) < 0.5;
 
         /// <summary>Решение размера, как в Place, без движения: как на листе (true), отражён (false), на месте или не понять — null.</summary>
         private bool? Decide(View view, ViewState state, Dimension dim, DimensionState s, out bool datum)
@@ -3192,6 +3232,13 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 info += rowKeep ? "; ряд с этой стороны чертежа — как на листе (большинство)" : "; ряд с этой стороны чертежа отражён (большинство)";
                 own = rowKeep;
+                both = closer = false;
+            }
+            // на эту сторону пришли отражённые цепочки с другой (SideSwap, 07.12.2026, лист 49) — вместе с элементами
+            if (own && _sideSwap.Contains(s.Id))
+            {
+                info += "; на эту сторону пришли отражённые с другой — вместе с элементами";
+                own = false;
                 both = closer = false;
             }
             if (!own)
