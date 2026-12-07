@@ -229,9 +229,92 @@ public sealed class ReportImporter
     private bool Known(long projectId, string path, string hash)
     {
         using var c = _db.Open();
-        using var cmd = ClashStore.Command(c, "SELECT FileHash FROM Reports WHERE ProjectId = $p AND FilePath = $f ORDER BY Id DESC LIMIT 1",
-            ("$p", projectId), ("$f", path));
-        return cmd.ExecuteScalar() as string == hash;
+        using (var cmd = ClashStore.Command(c, "SELECT FileHash FROM Reports WHERE ProjectId = $p AND FilePath = $f ORDER BY Id DESC LIMIT 1",
+                   ("$p", projectId), ("$f", path)))
+            if (cmd.ExecuteScalar() as string == hash) return true;
+        // удалён с сайта в этом виде — пропускается, пока не выгрузят заново (DECISIONS.md, «Удаление отчёта с сайта», 07.12.2026)
+        using (var cmd = ClashStore.Command(c, "SELECT 1 FROM DeletedReports WHERE ProjectId = $p AND FilePath = $f AND FileHash = $h",
+                   ("$p", projectId), ("$f", path), ("$h", hash)))
+            return cmd.ExecuteScalar() != null;
+    }
+
+    /// <summary>
+    /// Удалить отчёты с сайта (DECISIONS.md, «Удаление отчёта с сайта», 07.12.2026): всё, что они принесли, отменяется — как
+    /// при замене, только без нового отчёта; файлы в папке остаются, сайт их запоминает и проверка папки их не загружает,
+    /// пока их не выгрузят заново. Только последние отчёты своих проверок (LaterRuns) — от новых к старым; перед удалением —
+    /// копия базы. Идёт, пока не идёт загрузка. Возвращает: сколько коллизий удалено.
+    /// </summary>
+    public Task<int> DeleteReportsAsync(long projectId, IReadOnlyCollection<long> reportIds) => ExclusiveAsync(() => DeleteReports(projectId, reportIds));
+
+    private int DeleteReports(long projectId, IReadOnlyCollection<long> reportIds)
+    {
+        var rows = new List<(long Id, string Path, string Hash, string Date, string Block)>();
+        using (var c = _db.Open())
+            foreach (var id in reportIds)
+            {
+                using var cmd = ClashStore.Command(c, "SELECT FilePath, FileHash, ReportDate, Block FROM Reports WHERE Id = $id AND ProjectId = $p", ("$id", id), ("$p", projectId));
+                using var r = cmd.ExecuteReader();
+                if (!r.Read()) throw new InvalidOperationException("Отчёт не найден — возможно, его уже удалили или заменили. Обновите страницу.");
+                rows.Add((id, r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3)));
+            }
+        // от новых к старым: внутри прогона порядок не важен, но так же, как при удалении по папке
+        rows = rows.OrderByDescending(x => x.Date, StringComparer.Ordinal).ThenByDescending(x => x.Id).ToList();
+        var ids = rows.Select(x => x.Id).ToHashSet();
+        foreach (var x in rows)
+            if (LaterRuns(x.Id, ids) is string blocker)
+                throw new InvalidOperationException("Удалить нельзя: " + blocker + " Удалить можно только последний отчёт проверки.");
+
+        string copy;
+        using (var c = _db.Open())
+        {
+            string projectName;
+            using (var cmd = ClashStore.Command(c, "SELECT Name FROM Projects WHERE Id = $p", ("$p", projectId)))
+                projectName = cmd.ExecuteScalar() as string ?? "";
+            copy = DatabaseCopy.BeforeChange(c, _db.File, $"перед удалением отчётов «{projectName}»");
+        }
+
+        var now = Database.Time(DateTime.Now);
+        var gone = new Dictionary<long, int>();
+        var comments = 0;
+        using (var c = _db.Open())
+        using (var tx = c.BeginTransaction())
+        {
+            foreach (var x in rows)
+            {
+                var pending = UndoReport(c, tx, x.Id);
+                var (clashes, notes) = FinishReplace(c, tx, x.Id, pending);
+                gone[x.Id] = clashes;
+                comments += notes;
+                Exec(c, tx, "INSERT INTO DeletedReports(ProjectId, FilePath, FileHash, ReportDate, Block, Deleted) VALUES($p, $f, $h, $d, $b, $t)",
+                    ("$p", projectId), ("$f", x.Path), ("$h", x.Hash), ("$d", x.Date), ("$b", x.Block), ("$t", now));
+            }
+            foreach (var g in rows.GroupBy(x => (x.Block, Day: Database.Time(x.Date).Date)))
+            {
+                var n = g.Sum(x => gone[x.Id]);
+                SiteHistory.Write(c, tx, projectId, SiteHistory.Remove,
+                    $"{SiteHistory.Run(g.Key.Block, g.Key.Day)}: удалено с сайта {Fmt.Plural(g.Count(), "отчёт", "отчёта", "отчётов")}"
+                    + (g.Count() == 1 ? $" «{Path.GetFileName(g.First().Path)}»" : "")
+                    + (n > 0 ? $" (коллизий только из них — {n})" : "") + "; файлы в папке оставлены");
+            }
+            tx.Commit();
+        }
+        var removed = gone.Values.Sum();
+        // снимки — после базы: не удалились (заняты) — лишние файлы, а не потерянные данные
+        foreach (var x in rows)
+        {
+            var folder = Path.Combine(_options.ImagesFolder, x.Id.ToString());
+            try
+            {
+                if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                _log.LogWarning("Снимки удалённого отчёта не удалены: {Folder} — {Reason}", folder, ex.Message);
+            }
+        }
+        _log.LogInformation("Удалены с сайта отчёты ({Count}): {Files}; коллизий только из них удалено {Removed}, комментариев у них {Comments}. Копия базы перед удалением: {Copy}",
+            rows.Count, string.Join("; ", rows.Select(x => x.Path)), removed, comments, copy);
+        return removed;
     }
 
     /// <summary>
@@ -410,16 +493,19 @@ public sealed class ReportImporter
     /// Почему отчёт нельзя заменить: по его проверке уже загружены более поздние прогоны (их история опирается на него);
     /// можно — null.
     /// </summary>
-    private string LaterRuns(long reportId)
+    private string LaterRuns(long reportId, IReadOnlyCollection<long> together = null)
     {
+        // together — удаляются вместе (прогон): их более поздние отчёты уйдут раньше этого, они не мешают
+        var skip = together == null || together.Count == 0 ? ""
+            : " AND ro.Id NOT IN (" + string.Join(",", together.Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture))) + ")";
         using var c = _db.Open();
-        using var cmd = ClashStore.Command(c, """
+        using var cmd = ClashStore.Command(c, $"""
             SELECT t.Name, MAX(ro.ReportDate) FROM ReportTests rt
             JOIN Reports rp ON rp.Id = rt.ReportId
             JOIN Tests t ON t.Id = rt.TestId
             JOIN ReportTests o ON o.TestId = rt.TestId AND o.ReportId <> rt.ReportId
             JOIN Reports ro ON ro.Id = o.ReportId
-            WHERE rt.ReportId = $r AND ro.ReportDate > rp.ReportDate
+            WHERE rt.ReportId = $r AND ro.ReportDate > rp.ReportDate{skip}
             GROUP BY t.Id LIMIT 1
             """, ("$r", reportId));
         using var r = cmd.ExecuteReader();
@@ -563,6 +649,8 @@ public sealed class ReportImporter
             """, ("$p", projectId), ("$f", path), ("$h", hash), ("$ft", Database.Time(fileTime)), ("$d", reportDate),
             ("$dr", report.DateFromReport ? 1 : 0), ("$u", report.Units ?? "m"), ("$i", now), ("$n", report.Tests.Sum(t => t.Results.Count)),
             ("$cr", place.Criticality), ("$bl", place.Block), ("$ds", dateSource));
+        // файл, удалённый с сайта, выгрузили заново (или вернули «Загрузить снова») — из списка «Удалены с сайта»
+        Exec(c, tx, "DELETE FROM DeletedReports WHERE ProjectId = $p AND FilePath = $f", ("$p", projectId), ("$f", path));
 
         var renamed = new SortedSet<(string Before, string After)>();
         foreach (var test in report.Tests)
