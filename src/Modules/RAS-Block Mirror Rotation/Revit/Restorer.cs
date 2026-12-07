@@ -2496,6 +2496,32 @@ namespace RASv2.BlockMirrorRotation.Revit
             return result;
         }
 
+        /// <summary>
+        /// Сдвинуть размер или аннотацию нескольких стержней. Аннотация двигается вместе со своей маркой, а марка уже поставлена
+        /// (Tag — раньше размеров): марка — обратно на своё место (07.12.2026, лист 180, фасад СЖм-18 развёрнут обратно: размер
+        /// «200×13» аннотации уходил «на прежнюю сторону» на 132 мм листа и уводил марку «Ск21» за чертёж, через поле листа
+        /// тянулись выноски). Только на развёрнутом обратно виде: там марка стоит, как до отражения; на остальных марка идёт за
+        /// своим размером, как прежде (прогон листов 1–49 07.12.2026: на листах 7 и 48 марка, оставленная на месте, уходила
+        /// от размера на выноске).
+        /// </summary>
+        private void MoveOwned(Element who, XYZ by)
+        {
+            IndependentTag tag = null;
+            XYZ head = null;
+            if (_turn != null && who is MultiReferenceAnnotation mra && _doc.GetElement(mra.TagId) is IndependentTag t && _tagHead.TryGetValue(t.Id, out var h))
+            {
+                tag = t;
+                head = h;
+            }
+            ElementTransformUtils.MoveElement(_doc, who.Id, by);
+            if (tag == null || !tag.IsValidObject || tag.TagHeadPosition.DistanceTo(head) < Eps) return;
+            try { tag.TagHeadPosition = head; }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                _report.Debug.Add($"марка аннотации | {RevitCompat.Value(tag.Id)} | на своё место не встала — {Line1(ex)}");
+            }
+        }
+
         private void Tag(View view, ViewState state, TagState s, Dictionary<ElementId, XYZ> heads)
         {
             var tag = _doc.GetElement(s.Id) as IndependentTag;
@@ -3335,7 +3361,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                         var who = MultiOwner(view, dim) ?? (Element)dim;
                         var wasPinned = who.Pinned;
                         if (wasPinned) who.Pinned = false;
-                        ElementTransformUtils.MoveElement(_doc, who.Id, mirrored);
+                        MoveOwned(who, mirrored);
                         if (wasPinned) who.Pinned = true;
                         info += $"; линия Revit не в отражённом месте — сдвинута на {mirrored.GetLength() * mm:0.#} мм листа";
                         if (dim.Curve is Line moved) line = moved;
@@ -3350,7 +3376,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             var moving = owner ?? (Element)dim;
             var pinned = moving.Pinned;
             if (pinned) moving.Pinned = false;
-            ElementTransformUtils.MoveElement(_doc, moving.Id, shift);
+            MoveOwned(moving, shift);
             if (pinned) moving.Pinned = true;
             _doc.Regenerate();
             // встал ли: не встал — ещё до двух попыток на остаток (журнал 19.11: «сдвиг 36 мм», а цепочка осталась наверху)
@@ -3364,7 +3390,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             for (var rest = Rest(); rest.GetLength() * mm > 1 && tries < 2; rest = Rest(), tries++)
             {
                 if (pinned) moving.Pinned = false;
-                ElementTransformUtils.MoveElement(_doc, moving.Id, rest);
+                MoveOwned(moving, rest);
                 if (pinned) moving.Pinned = true;
                 _doc.Regenerate();
             }
@@ -5470,7 +5496,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     try
                     {
                         if (pinned) who.Pinned = false;
-                        ElementTransformUtils.MoveElement(_doc, who.Id, v);
+                        MoveOwned(who, v);
                     }
                     catch (Autodesk.Revit.Exceptions.ApplicationException) { }
                     finally
