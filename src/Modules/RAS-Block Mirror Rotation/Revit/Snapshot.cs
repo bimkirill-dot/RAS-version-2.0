@@ -125,6 +125,9 @@ namespace RASv2.BlockMirrorRotation.Revit
         public string AnchorWhat;
         // заголовок вида на листе: левый нижний угол (16.11.2026: «заголовки видов уехали»)
         public XYZ LabelMin;
+        // рамка видового экрана с оформлением на листе (07.12.2026, лист 49: виды сблизились — раздвинуть до прежнего; null —
+        // запомнено прежней сборкой)
+        public XYZ BoxMin, BoxMax;
         // габарит модели на виде до отражения — вдоль Right и Up вида (x0, x1, y0, y1); размер за ним — снаружи чертежа
         public double[] Model;
         // направления вида до отражения: «как на листе» — точка оформления там же относительно якоря (13.11.2026)
@@ -405,6 +408,12 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // заголовка нет (тип видового экрана без заголовка) — возвращать нечего
                 }
                 v.AnchorWhat = what;
+                var outline = viewport.GetBoxOutline();
+                if (outline != null)
+                {
+                    v.BoxMin = outline.MinimumPoint;
+                    v.BoxMax = outline.MaximumPoint;
+                }
             }
             catch (Autodesk.Revit.Exceptions.ApplicationException ex)
             {

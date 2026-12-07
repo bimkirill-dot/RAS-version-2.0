@@ -153,6 +153,40 @@ namespace RASv2.Tests
                 var moved = new LayoutItem { Key = "отметка", Now = new SheetBox(5, 0, 15, 3), Before = spot.Before };
                 Check(SheetLayout.NewClashes(new[] { moved, mark }, 0.2, flipX: true).Count == 1, "сдвинутая на 5 мм — не найдено");
             });
+            yield return Case("лист: сблизившиеся виды раздвигаются до прежнего — каждый на сколько подошёл сам", () =>
+            {
+                // лист 49 (07.12.2026): развёртки СЖм-1, рамки с оформлением до и после отражения, мм листа
+                var left = new SheetView { Key = "лев", Before = new SheetBox(-839.5, 13.2, -486.0, 567.3), Now = new SheetBox(-836.0, 13.2, -482.5, 567.3) };
+                var right = new SheetView { Key = "прав", Before = new SheetBox(-523.6, 13.2, -204.9, 566.0), Now = new SheetBox(-533.4, 13.2, -212.6, 566.0) };
+                // сечение справа — до отражения налезало на правый вид так же
+                var cut = new SheetView { Key = "сеч", Before = new SheetBox(-215.8, 291.7, -105.9, 377.9), Now = new SheetBox(-215.8, 291.7, -105.9, 377.9) };
+                var notes = ViewsApart.Spread(new[] { left, right, cut }, null);
+                // правому до сечения — 7,7 мм (к нему ближе, чем до отражения, не подходить), остаток 2,1 — левому
+                Check(Math.Abs(left.Dx + 5.6) < 0.05 && Math.Abs(right.Dx - 7.7) < 0.05, $"сдвиги {left.Dx:0.##} / {right.Dx:0.##}; " + string.Join("; ", notes));
+                Check(left.Dy == 0 && right.Dy == 0 && cut.Dx == 0, "лишний сдвиг");
+                // лист 6: сечение подошло к плану сверху, а снизу — чертёжный вид, стоит как до: отойти некуда
+                var plan6 = new SheetView { Key = "план", Movable = false, Before = new SheetBox(0, 100, 200, 300), Now = new SheetBox(0, 100, 200, 300) };
+                // рамка сечения выросла вверх (к плану), низ — на месте и, как до отражения, заходит на чертёжный вид
+                var cut6 = new SheetView { Key = "1-1", Before = new SheetBox(50, 40, 150, 95), Now = new SheetBox(50, 40, 150, 105) };
+                var draft = new SheetView { Key = "принцип", Movable = false, Before = new SheetBox(20, 0, 180, 45), Now = new SheetBox(20, 0, 180, 45) };
+                ViewsApart.Spread(new[] { plan6, cut6, draft }, null);
+                Check(cut6.Dy == 0 && cut6.Dx == 0, $"сечение сдвинуто на чертёжный вид: {cut6.Dy:0.##}");
+                // промежуток как до отражения — никого не двигать
+                var a = new SheetView { Key = "a", Before = new SheetBox(0, 0, 100, 50), Now = new SheetBox(2, 0, 102, 50) };
+                var b = new SheetView { Key = "b", Before = new SheetBox(90, 0, 200, 50), Now = new SheetBox(92, 0, 202, 50) };
+                ViewsApart.Spread(new[] { a, b }, null);
+                Check(a.Dx == 0 && b.Dx == 0, "сдвинуты стоявшие как до");
+                // подошёл только план — он не двигается, отходит сосед; не дальше рамки
+                var plan = new SheetView { Key = "план", Movable = false, Before = new SheetBox(0, 0, 100, 50), Now = new SheetBox(0, 0, 108, 50) };
+                var c = new SheetView { Key = "c", Before = new SheetBox(105, 0, 195, 50), Now = new SheetBox(105, 0, 195, 50) };
+                ViewsApart.Spread(new[] { plan, c }, new SheetBox(-10, -10, 200, 60));
+                Check(plan.Dx == 0 && Math.Abs(c.Dx - 5) < 1e-9, $"план {plan.Dx}, сосед {c.Dx} (до рамки 5)");
+                // сблизились на 2 мм — не трогать
+                var d = new SheetView { Key = "d", Before = new SheetBox(0, 0, 100, 50), Now = new SheetBox(0, 0, 102, 50) };
+                var e = new SheetView { Key = "e", Before = new SheetBox(100.5, 0, 200, 50), Now = new SheetBox(100.5, 0, 200, 50) };
+                ViewsApart.Spread(new[] { d, e }, null);
+                Check(d.Dx == 0 && e.Dx == 0, "сдвинуты на 2 мм");
+            });
             yield return Case("лист: надпись на своём отражённом месте — на месте, ушедшая — нет", () =>
             {
                 var spot = new LayoutItem { Key = "отметка", Now = new SheetBox(0, 0, 10, 3), Expected = new SheetBox(0.8, 0.2, 10.8, 3.2) };

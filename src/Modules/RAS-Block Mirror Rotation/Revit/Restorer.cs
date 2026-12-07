@@ -26,7 +26,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                    DimensionsChanged, DimensionsRebuilt, Texts, Others, Renamed;
         // что Revit сделал сам при отражении: удалил, оставил с предупреждением (на видах листов), не на видах листов
         public int RevitDeleted, RevitKept, RevitElsewhere;
-        public int TagsMoved, Labels, Sections, SectionMarks, ViewportsInside, DimensionsBoth;
+        public int TagsMoved, Labels, Sections, SectionMarks, ViewportsInside, ViewportsApart, DimensionsBoth;
         // виды, развёрнутые обратно (смотрели с другой стороны), и «прочее» на них, отражённое обратно (01.12.2026)
         public int ViewsTurned, OthersTurned;
         // размеры, которым возвращены тексты, стёртые Revit при отражении (01.12.2026)
@@ -2064,6 +2064,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                         if (state.ViewportId == null || state.LabelMin == null || !(_doc.GetElement(state.Id) is View view)) continue;
                         One(view, state.ViewportId, "заголовок вида", () => Label(view, state));
                     }
+                    // раздвинуть — после заголовков: заголовок идёт вместе с видом
+                    _doc.Regenerate();
+                    Apart(snapshot);
                     t.Commit();
                 }
             }
@@ -2072,6 +2075,81 @@ namespace RASv2.BlockMirrorRotation.Revit
                 _report.Notes.Add("Вторая проверка видов на листах не прошла — " + ex.Message);
             }
         }
+
+        /// <summary>
+        /// Виды на листе, сблизившиеся после отражения, — раздвинуть до прежнего промежутка (ViewsApart; 07.12.2026, лист 49,
+        /// развёртки СЖм-1: поля видов поменялись местами, знаки разрезов левого вида — на номерах уровней правого). Планы не
+        /// двигаются (как в Inside). Запомнено прежней сборкой (нет рамок до отражения) — не трогать.
+        /// </summary>
+        private void Apart(Snapshot snapshot)
+        {
+            var bySheet = new Dictionary<ElementId, List<(ViewState state, Viewport vp, View view)>>();
+            foreach (var state in snapshot.Views)
+            {
+                if (state.ViewportId == null || state.BoxMin == null || state.BoxMax == null) continue;
+                if (!(_doc.GetElement(state.ViewportId) is Viewport vp) || !(_doc.GetElement(state.Id) is View view)) continue;
+                if (!bySheet.TryGetValue(vp.SheetId, out var list)) bySheet[vp.SheetId] = list = new List<(ViewState, Viewport, View)>();
+                list.Add((state, vp, view));
+            }
+            foreach (var group in bySheet)
+            {
+                if (group.Value.Count < 2) continue;
+                var sheet = _doc.GetElement(group.Key) as ViewSheet;
+                try
+                {
+                    var views = new List<SheetView>();
+                    var ports = new List<Viewport>();
+                    foreach (var x in group.Value)
+                    {
+                        var box = x.vp.GetBoxOutline();
+                        if (box == null) continue;
+                        views.Add(new SheetView
+                        {
+                            Key = x.view.Name,
+                            Before = SheetMm(x.state.BoxMin, x.state.BoxMax),
+                            Now = SheetMm(box.MinimumPoint, box.MaximumPoint),
+                            Movable = !(x.view is ViewPlan)
+                        });
+                        ports.Add(x.vp);
+                    }
+                    // остальные виды листа (чертёжные, легенды, не запомненные) — неподвижные соседи, как стоят
+                    if (sheet != null)
+                        foreach (var id in sheet.GetAllViewports())
+                        {
+                            if (ports.Any(p => p.Id == id) || !(_doc.GetElement(id) is Viewport other)) continue;
+                            var box = other.GetBoxOutline();
+                            if (box == null) continue;
+                            var now = SheetMm(box.MinimumPoint, box.MaximumPoint);
+                            views.Add(new SheetView { Key = (_doc.GetElement(other.ViewId) as View)?.Name, Before = now, Now = now, Movable = false });
+                            ports.Add(other);
+                        }
+                    var tb = sheet == null ? null : new FilteredElementCollector(_doc, sheet.Id).OfCategory(BuiltInCategory.OST_TitleBlocks)
+                        .WhereElementIsNotElementType().FirstElement()?.get_BoundingBox(sheet);
+                    // рамка листа с отступом 5 мм, как в Inside
+                    SheetBox? frame = null;
+                    if (tb != null)
+                    {
+                        var f = SheetMm(tb.Min, tb.Max);
+                        frame = new SheetBox(f.X0 + 5, f.Y0 + 5, f.X1 - 5, f.Y1 - 5);
+                    }
+                    var notes = ViewsApart.Spread(views, frame);
+                    for (var i = 0; i < views.Count; i++)
+                    {
+                        if (Math.Abs(views[i].Dx) < 0.05 && Math.Abs(views[i].Dy) < 0.05) continue;
+                        ports[i].SetBoxCenter(ports[i].GetBoxCenter() + new XYZ(views[i].Dx / 304.8, views[i].Dy / 304.8, 0));
+                        _report.ViewportsApart++;
+                    }
+                    foreach (var n in notes)
+                        _report.Debug.Add($"виды раздвинуты | лист {sheet?.SheetNumber} | {n}");
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+                {
+                    _report.Notes.Add($"Лист {sheet?.SheetNumber}: виды не раздвинуты — {ex.Message}");
+                }
+            }
+        }
+
+        private static SheetBox SheetMm(XYZ min, XYZ max) => new SheetBox(min.X * 304.8, min.Y * 304.8, max.X * 304.8, max.Y * 304.8);
 
         /// <summary>
         /// Заголовок вида — на прежнее место листа (17.11.2026: «заголовки видов уехали»): его место Revit держит от рамки
