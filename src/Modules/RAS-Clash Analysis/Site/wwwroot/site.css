@@ -571,6 +571,12 @@ table.reports th:nth-child(1) { width: 140px; }
 table.reports th:nth-child(2) { width: 90px; }
 table.reports th:nth-child(4) { width: 100px; }
 table.reports th:nth-child(5) { width: 150px; }
+/* удаление отчёта / прогона — тихая ссылка в строке, видна при наведении на строку */
+.row-action { margin-left: 8px; padding: 0 4px; color: var(--muted); opacity: 0; }
+tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
+.btn.link.row-action:hover { color: var(--error); }
+.deleted-reports { margin-top: 14px; }
+.deleted-reports summary { cursor: pointer; padding: 6px 0; }
 
 /* статус — вкладками над списком */
 .state-tabs { display: flex; align-items: center; gap: 2px; border-bottom: 1px solid var(--line); flex: none; }

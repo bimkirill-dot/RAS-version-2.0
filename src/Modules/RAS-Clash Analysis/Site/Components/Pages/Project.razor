@@ -428,6 +428,7 @@
                         <span class="path" title="Папка проекта">@_project.Folder</span>
                     </div>
                     <ImportResults Results="Importer.LastResults" />
+                    @if (_reportNotice != null) { <div class="toolbar"><span class="notice">@_reportNotice</span></div> }
                     @MissingBox()
                     <table class="grid reports">
                         <thead>
@@ -467,6 +468,13 @@
                                                 <span class="group-count">@Fmt.Plural(sg.Reports.Count, "отчёт", "отчёта", "отчётов") · @Fmt.Plural(sg.Reports.Sum(r => r.Results), "коллизия", "коллизии", "коллизий") в отчётах</span>
                                                 @SumDelta(sg.Reports, g.Subgroups.Where(x => x.Day < sg.Day).OrderByDescending(x => x.Day).FirstOrDefault()?.Reports)
                                                 @MissingMark(g.Block, sg.Day)
+                                                @if (sg.Day == g.Subgroups.Max(x => x.Day) && sg.Reports.All(r => r.Latest))
+                                                {
+                                                    <AuthorizeView Roles="admin" Context="auth">
+                                                        <button class="btn link small row-action" title="Удалить с сайта все отчёты этого прогона блока (файлы в папке остаются)"
+                                                                @onclick="() => AskDeleteReports(sg.Reports, BlockRunTitle(g.Block, sg.Day))" @onclick:stopPropagation="true">Удалить прогон</button>
+                                                    </AuthorizeView>
+                                                }
                                             </td>
                                         </tr>
                                         @if (!subCollapsed)
@@ -498,6 +506,29 @@
                             </tbody>
                         }
                     </table>
+                    @if (_deleted.Count > 0)
+                    {
+                        @* удалённые с сайта: проверка папки их пропускает, пока их не выгрузят заново (DECISIONS.md, «Удаление отчёта с сайта») *@
+                        <details class="deleted-reports">
+                            <summary>Удалены с сайта: @Fmt.Plural(_deleted.Count, "отчёт", "отчёта", "отчётов") <span class="muted">— файлы в папке, но сайт их не загружает, пока их не выгрузят заново</span></summary>
+                            <table class="grid">
+                                @foreach (var d in _deleted)
+                                {
+                                    <tr>
+                                        <td>@Fmt.Day(d.ReportDate)</td>
+                                        <td>@ReportPath.BlockTitle(d.Block)</td>
+                                        <td class="file" title="@d.FilePath"><div class="cut">@System.IO.Path.GetFileName(d.FilePath)</div></td>
+                                        <td class="muted small">удалён @Fmt.Date(d.Deleted)</td>
+                                        <td>
+                                            <AuthorizeView Roles="admin" Context="auth">
+                                                <button class="btn small" disabled="@Importer.Busy" title="Загрузить этот файл снова, если он ещё лежит в папке проекта" @onclick="() => RestoreDeleted(d)">Загрузить снова</button>
+                                            </AuthorizeView>
+                                        </td>
+                                    </tr>
+                                }
+                            </table>
+                        </details>
+                    }
                 </section>
             }
             else if (_view.Tab == 5)
@@ -638,8 +669,95 @@
     </div>
 }
 
+@if (_delReports != null)
+{
+    <div class="dialog-back">
+        <div class="dialog" role="dialog" aria-modal="true">
+            <h2>Удалить с сайта @_delTitle?</h2>
+            <p>@Fmt.Plural(_delPreview.Reports, "отчёт", "отчёта", "отчётов"). @(_delPreview.Reports == 1 ? "Всё, что он принёс, отменится:" : "Всё, что они принесли, отменится:")</p>
+            <ul>
+                @if (_delPreview.Removed > 0)
+                {
+                    <li>@Fmt.Plural(_delPreview.Removed, "коллизия найдена", "коллизии найдены", "коллизий найдены") только в них — удалятся@(_delPreview.Comments > 0 ? $" (комментариев у них — {_delPreview.Comments})" : "");</li>
+                }
+                @if (_delPreview.Unfixed > 0)
+                {
+                    <li>@Fmt.Plural(_delPreview.Unfixed, "исправленная", "исправленные", "исправленных") ими — снова «Активная»;</li>
+                }
+                @if (_delPreview.Unreturned > 0)
+                {
+                    <li>@Fmt.Plural(_delPreview.Unreturned, "вернувшаяся", "вернувшиеся", "вернувшихся") в них — снова «Исправлена»;</li>
+                }
+                <li>у остальных — как было до них; статусы, поставленные вручную, сохраняются.</li>
+            </ul>
+            <p class="muted">
+                Файлы в папке проекта не удаляются: сайт их запомнит и не загрузит, пока их не выгрузят заново
+                (вернуть — «Удалены с сайта» под отчётами). Перед удалением сохраняется копия базы.
+            </p>
+            @if (_delError != null) { <p class="error">@_delError</p> }
+            <div class="actions dialog-buttons">
+                <button class="btn" disabled="@_delBusy" @onclick="() => _delReports = null">Отмена</button>
+                <button class="btn danger" disabled="@_delBusy" @onclick="DeleteReports">@(_delBusy ? "Удаляем…" : "Удалить")</button>
+            </div>
+        </div>
+    </div>
+}
+
 @code {
     [Parameter] public long Id { get; set; }
+
+    // ───── удаление отчётов с сайта (DECISIONS.md, «Удаление отчёта с сайта», 07.12.2026) ─────
+
+    private List<ReportRow> _delReports;
+    private ReportDeletion _delPreview;
+    private string _delTitle, _delError, _reportNotice;
+    private bool _delBusy;
+    private List<DeletedReportRow> _deleted = new();
+
+    private static string BlockRunTitle(string block, DateTime? day) =>
+        "прогон " + (string.IsNullOrEmpty(block) ? "" : ReportPath.BlockTitle(block) + " · ") + (day.HasValue ? Fmt.Day(day.Value) : "");
+
+    private void AskDeleteReport(ReportRow r) => AskDeleteReports(new[] { r }, "отчёт «" + System.IO.Path.GetFileName(r.FilePath) + "»");
+
+    private void AskDeleteReports(IEnumerable<ReportRow> reports, string title)
+    {
+        _delReports = reports.ToList();
+        _delTitle = title;
+        _delPreview = Store.DeletionPreview(_delReports.Select(r => r.Id).ToList());
+        _delError = null;
+    }
+
+    private async Task DeleteReports()
+    {
+        _delBusy = true;
+        _delError = null;
+        try
+        {
+            var removed = await Importer.DeleteReportsAsync(Id, _delReports.Select(r => r.Id).ToList());
+            _reportNotice = $"Удалено с сайта: {Fmt.Plural(_delReports.Count, "отчёт", "отчёта", "отчётов")}"
+                            + (removed > 0 ? $", коллизий только из них — {removed}." : ".");
+            _delReports = null;
+            LoadAll();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException || ex is Microsoft.Data.Sqlite.SqliteException || ex is IOException)
+        {
+            _delError = "Не удалено: " + ex.Message;
+        }
+        finally
+        {
+            _delBusy = false;
+        }
+    }
+
+    private async Task RestoreDeleted(DeletedReportRow d)
+    {
+        Store.ForgetDeleted(Id, d.Id);
+        await Importer.ScanAsync(Id);
+        var back = !Store.DeletedReports(Id).Any(x => x.Id == d.Id) && Store.Reports(Id).Any(r => string.Equals(r.FilePath, d.FilePath, StringComparison.OrdinalIgnoreCase));
+        _reportNotice = back ? "Загружен снова: " + System.IO.Path.GetFileName(d.FilePath)
+                             : "Файл больше не пропускается, но не загружен — его нет в папке проекта или он не читается: " + System.IO.Path.GetFileName(d.FilePath);
+        LoadAll();
+    }
     /// <summary>Раздел в адресе (…?view=summary&amp;n=3): «назад» браузера возвращает прежний раздел с его отборами.</summary>
     [SupplyParameterFromQuery(Name = "view")] public string ViewKey { get; set; }
     [SupplyParameterFromQuery(Name = "n")] public int? StepNo { get; set; }
@@ -887,6 +1005,7 @@
         _editFolder ??= _project.Folder;
         _tests = Store.Tests(Id);
         _reports = Store.Reports(Id);
+        _deleted = Store.DeletedReports(Id);
         _categoryMap = Store.CategoryMap();
         var categories = Store.Categories();
         _categoryOrder = categories.Select(c => c.Name).ToList();
@@ -1704,7 +1823,15 @@
                 }
             </td>
             <td class="num">@r.Results</td>
-            <td>@Fmt.Date(r.Imported)</td>
+            <td>
+                @Fmt.Date(r.Imported)
+                @if (r.Latest)
+                {
+                    <AuthorizeView Roles="admin" Context="auth">
+                        <button class="btn link small row-action" title="Удалить этот отчёт с сайта (файл в папке остаётся)" @onclick="() => AskDeleteReport(r)">Удалить</button>
+                    </AuthorizeView>
+                }
+            </td>
         </tr>
     };
 
