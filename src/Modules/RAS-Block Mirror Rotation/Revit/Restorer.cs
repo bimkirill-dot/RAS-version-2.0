@@ -786,34 +786,7 @@ namespace RASv2.BlockMirrorRotation.Revit
             _markDone.Clear();
             foreach (var state in snapshot.Views)
             {
-                // планы — тоже: значок плана правится на плане (Unmirror, PlanMarks), а фасад, поправив его под себя, уводил его с
-                // плана (08.12.2026, лист 14: «СЖм-1_Выпуски 1-1» — фасад СЖм-1 листа 48 сдвинул на 14,8 мм, значок плана лёг на
-                // цепочку); с планом в ряду фасад видит, что они не сходятся
-                if (state.Model == null || state.Anchor == null || !(_doc.GetElement(state.Id) is View other)) continue;
-                if (other is ViewPlan plan)
-                {
-                    try
-                    {
-                        foreach (var viewer in new FilteredElementCollector(_doc, plan.Id).OfCategory(BuiltInCategory.OST_Viewers).WhereElementIsNotElementType())
-                        {
-                            var name = viewer.get_Parameter(BuiltInParameter.VIEW_NAME)?.AsString() ?? viewer.Name;
-                            if (name == null || !all.TryGetValue(name, out var section) || Off("marks-plans")) continue;
-                            var a = PlanMarkAlong(plan, state, viewer, section);
-                            if (a == null) continue;
-                            var line = section.ViewDirection.CrossProduct(plan.ViewDirection);
-                            var key = MarkKey(viewer.Id, line);
-                            if (!_markWants.TryGetValue(key, out var list)) _markWants[key] = list = new List<double>();
-                            // PlanMarkAlong меряет вдоль линии как есть, ряд — вдоль Canon
-                            var sign = line.Normalize().DotProduct(Canon(line.Normalize())) < 0 ? -1 : 1;
-                            list.Add(sign * a.Value / (304.8 / Math.Max(1, plan.Scale)));
-                        }
-                    }
-                    catch (Autodesk.Revit.Exceptions.ApplicationException)
-                    {
-                        // не разобрать — без плана
-                    }
-                    continue;
-                }
+                if (state.Model == null || state.Anchor == null || !(_doc.GetElement(state.Id) is View other) || other is ViewPlan) continue;
                 try
                 {
                     foreach (var viewer in new FilteredElementCollector(_doc, other.Id).OfCategory(BuiltInCategory.OST_Viewers).WhereElementIsNotElementType())
@@ -4883,22 +4856,6 @@ namespace RASv2.BlockMirrorRotation.Revit
             {
                 // нет параметра — 1 мм
             }
-            // у размера есть вынесенное число, которое уйдёт вместе с чертежом, — и числа без выноски этого размера туда же: цепочка
-            // — как картинка до отражения (08.12.2026, лист 49, развёртки СЖм-1: «120», «180» ушли наружу с выносками, а «100х8»,
-            // «200х4» остались внутри, их перечёркивали выноски; проверка листа переводила только налезавшие)
-            var chainWithDrawing = false;
-            if (turned && !_turned.ContainsKey(view.Id) && !Off("chain-with-drawing"))
-                for (var i = 0; i < segs.Count && !chainWithDrawing; i++)
-                {
-                    if (pairs[i] < 0) continue;
-                    var w = s.Texts[pairs[i]];
-                    if (!byValues && Math.Abs((segs[i].Origin - Map(w.Origin)).DotProduct(d)) * mm > 1) continue;
-                    var o = Map(w.Text) - Map(w.Origin);
-                    var def = revit
-                        ? Math.Abs(o.DotProduct(d)) < tol && Math.Abs(o.DotProduct(upWas)) * mm < 0.6
-                        : axes && AtDefault(view, state, d, segs[i], o, tol);
-                    if (!def && (Math.Abs(o.DotProduct(d)) * mm > size || Math.Abs(o.DotProduct(upWas)) * mm > 1.5 * size)) chainWithDrawing = true;
-                }
             for (var i = 0; i < segs.Count; i++)
             {
                 if (pairs[i] < 0) { unpaired++; continue; }
@@ -4914,7 +4871,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                     ? Math.Abs(off.DotProduct(d)) < tol && Math.Abs(off.DotProduct(upWas)) * mm < 0.6
                     : axes && AtDefault(view, state, d, segs[i], off, tol);
                 // проверка листа уже перевела её вместе с чертежом (SameDimMirrored) — и при расстановке заново в конце прогона
-                if (atDefault && turned && (chainWithDrawing || _mirroredDefaults.Contains(DimKey(created.Id, i))))
+                if (atDefault && turned && _mirroredDefaults.Contains(DimKey(created.Id, i)))
                 {
                     var to = segs[i].Origin + off + upWas * ((2 * gap + size) / mm);
                     try
