@@ -2478,9 +2478,7 @@ namespace RASv2.BlockMirrorRotation.Revit
         /// </summary>
         private void LabelClear(View view, ViewState s)
         {
-            // только вид без обрезки: рамка видового экрана — само оформление; у обрезанного — рамка обрезки аннотаций, и заголовки
-            // отодвигались без причины (прогон 14–41: «1-1» сечений выпусков, «Фрагмент14» — на 7–12 мм, ничего на них не лежало)
-            if (Off("label-clear") || view.CropBoxActive || !(_doc.GetElement(s.ViewportId) is Viewport vp)) return;
+            if (Off("label-clear") || !(_doc.GetElement(s.ViewportId) is Viewport vp)) return;
             var lab = vp.GetLabelOutline();
             var box = vp.GetBoxOutline();
             if (lab == null || box == null) return;
@@ -2491,20 +2489,58 @@ namespace RASv2.BlockMirrorRotation.Revit
             const double eps = 0.5 / 304.8;
             double was0 = s.LabelMin.Y, was1 = s.LabelMin.Y + h;
             double dy;
-            if (was0 >= s.BoxMax.Y - eps)
+            var above = was0 >= s.BoxMax.Y - eps;
+            if (view.CropBoxActive)
             {
-                // заголовок был над видом
+                // только планы: у разрезов и сечений габариты аннотаций шире нарисованного — «1-1» сечений выпусков (листы
+                // 14–41) отъезжали на 5–14 мм, хотя на них ничего не лежало (прогон 08.12 23:00); на планах — по делу (лист 7:
+                // заголовок из-под значка «2», планы Пм)
+                if (!(view is ViewPlan)) return;
+                // сторона — по нынешнему месту: над серединой вида или под ней (рамка видового экрана в запомненном у планов Пм
+                // не та — по ней заголовок над планом считался под ним и уходил вниз сквозь план, прогон 08.12 21:58)
+                above = (l0 + l1) / 2 > (box.MinimumPoint.Y + box.MaximumPoint.Y) / 2;
+                // обрезанный вид: рамка видового экрана — граница обрезки аннотаций, а не само оформление (по ней заголовки
+                // отъезжали без причины — прогон 14–41: «1-1» сечений выпусков, «Фрагмент14»; у планов Пм налезание по ней
+                // 65–85 мм) — по самим аннотациям вида на листе: двигать, только если на заголовок легла аннотация
+                // (08.12.2026, планы Пм 258, 263, 268…: «200x59=11800», «130 / 250» на названии плана)
+                var ink = InkOnSheet(view, vp);
+                if (ink == null) return;
+                const double tol = 0.3 / 304.8;
+                bool Hit(SheetBox b, double y0, double y1) => b.X1 > lx0 + tol && b.X0 < lx1 - tol && b.Y1 > y0 + tol && b.Y0 < y1 - tol;
+                if (!ink.Any(b => Hit(b, l0, l1))) return;
+                // от легших на заголовок — дальше, пока заголовок ни на что не ложится (не больше 5 шагов)
+                var gapInk = 2 / 304.8;
+                double m0 = l0, m1 = l1;
+                for (var i = 0; i < 5; i++)
+                {
+                    var on = ink.Where(b => Hit(b, m0, m1)).ToList();
+                    if (on.Count == 0) break;
+                    var y = above ? on.Max(b => b.Y1) + gapInk - m0 : on.Min(b => b.Y0) - gapInk - m1;
+                    m0 += y;
+                    m1 += y;
+                }
+                if (ink.Any(b => Hit(b, m0, m1)))
+                {
+                    _report.Debug.Add($"заголовок вида | {view.Name} | на него легли аннотации вида — места рядом не нашлось, оставлен");
+                    return;
+                }
+                dy = m0 - l0;
+                _report.Debug.Add($"заголовок вида | {view.Name} | на него легли аннотации вида — {(above ? "вверх" : "вниз")} на {Math.Abs(dy) * 304.8:0.#} мм");
+            }
+            else if (!above && !(was1 <= s.BoxMin.Y + eps)) return;
+            else if (above)
+            {
+                // заголовок был над видом; вид без обрезки — рамка видового экрана и есть оформление
                 var gap = Math.Max(was0 - s.BoxMax.Y, 2 / 304.8);
                 if (l0 >= box.MaximumPoint.Y - eps) return;
                 dy = box.MaximumPoint.Y + gap - l0;
             }
-            else if (was1 <= s.BoxMin.Y + eps)
+            else
             {
                 var gap = Math.Max(s.BoxMin.Y - was1, 2 / 304.8);
                 if (l1 <= box.MinimumPoint.Y + eps) return;
                 dy = box.MinimumPoint.Y - gap - l1;
             }
-            else return;
             var head = $"заголовок вида | {view.Name} | на него легло оформление вида ({dy * 304.8:0.#} мм) — ";
             if (Math.Abs(dy) * 304.8 > 30)
             {
@@ -2538,6 +2574,34 @@ namespace RASv2.BlockMirrorRotation.Revit
             vp.LabelOffset += new XYZ(0, dy, 0);
             _report.Labels++;
             _report.Debug.Add(head + "отодвинут на прежний промежуток");
+        }
+
+        /// <summary>Аннотации вида (размеры, марки, тексты, отметки — принадлежащие виду) — прямоугольниками на листе, футы.</summary>
+        private List<SheetBox> InkOnSheet(View view, Viewport vp)
+        {
+            if (!vp.HasViewportTransforms()) return null;
+            var list = new List<SheetBox>();
+            foreach (var e in new FilteredElementCollector(_doc, view.Id).WhereElementIsNotElementType())
+            {
+                if (e.OwnerViewId != view.Id || e.Category == null || e.Category.CategoryType != CategoryType.Annotation) continue;
+                if (e is Viewport) continue;
+                BoundingBoxXYZ bb;
+                try { bb = e.get_BoundingBox(view); }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
+                if (bb == null) continue;
+                double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
+                var ok = true;
+                foreach (var cx in new[] { bb.Min.X, bb.Max.X })
+                    foreach (var cy in new[] { bb.Min.Y, bb.Max.Y })
+                        foreach (var cz in new[] { bb.Min.Z, bb.Max.Z })
+                        {
+                            var p = Snapshot.OnSheet(view, vp, bb.Transform.OfPoint(new XYZ(cx, cy, cz)));
+                            if (p == null) { ok = false; continue; }
+                            x0 = Math.Min(x0, p.X); y0 = Math.Min(y0, p.Y); x1 = Math.Max(x1, p.X); y1 = Math.Max(y1, p.Y);
+                        }
+                if (ok) list.Add(new SheetBox(x0, y0, x1, y1));
+            }
+            return list;
         }
 
         private void Viewport(View view, ViewState s, bool again = false)
@@ -3911,6 +3975,103 @@ namespace RASv2.BlockMirrorRotation.Revit
             }
         }
 
+        /// <summary>
+        /// Одиночный размер по стержню, отражённый вместе с элементами: Revit пишет число всегда с одной стороны линии («над»),
+        /// а стержень после отражения оказался с той же стороны — число легло на стержень (08.12.2026, планы Пм 264–306, лист 270:
+        /// «940», «1190», «1110» — линия в 2 мм от стержня, до отражения число было с другой стороны от него). Линия — на меньший
+        /// из двух сдвигов: за стержень (число — снаружи) или от стержня (число — между линией и стержнем); больше 10 мм — не трогать.
+        /// Только новое налезание: до отражения (то же с другой стороны линии) число стержень не задевало.
+        /// </summary>
+        private string TextOffBar(View view, Dimension dim, double mm)
+        {
+            if (Off("text-off-bar")) return "";
+            try
+            {
+                if (dim.NumberOfSegments > 1 || !(dim.Curve is Line line)) return "";
+                _doc.Regenerate();
+                line = dim.Curve as Line;
+                // число по формуле «РВ», ординатный размер — места надписи нет (Revit бросает исключение)
+                XYZ tp;
+                try { tp = dim.TextPosition; }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { return ""; }
+                if (line == null || tp == null) return "";
+                var across = view.ViewDirection.CrossProduct(line.Direction);
+                if (across.GetLength() <= Eps) return "";
+                across = across.Normalize();
+                // сторона числа — по месту надписи; на линии (вынесено вдоль) — не понять
+                var side = (tp - line.Origin).DotProduct(across) * mm;
+                if (Math.Abs(side) < 0.05) return "";
+                var sign = Math.Sign(side);
+                var type = _doc.GetElement(dim.GetTypeId());
+                var size = Snapshot.TextSizeOf(type);
+                var gap = 0.5;
+                try
+                {
+                    var p = type?.get_Parameter(BuiltInParameter.TEXT_DIST_TO_LINE);
+                    if (p != null && p.HasValue) gap = p.AsDouble() * 304.8;
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { /* нет параметра — 0,5 мм */ }
+                // полоса числа от линии (в сторону числа, мм листа)
+                double lo = gap, hi = gap + size;
+                // видимые стержни размера — поперёк линии, от линии, в сторону числа
+                var bars = new List<double>();
+                foreach (Reference r in dim.References)
+                {
+                    if (!(_doc.GetElement(r.ElementId) is Autodesk.Revit.DB.Structure.Rebar rebar)) continue;
+                    // видимые стержни набора — телами (лист 270: по телу на стержень); стержень вдоль линии размера — тело
+                    // длинное вдоль и тонкое поперёк (меньше 1 мм листа), его место — середина поперёк
+                    List<GeometryObject> parts;
+                    try { parts = ((System.Collections.IEnumerable)rebar.GetFullGeometryForView(view)).OfType<GeometryObject>().ToList(); }
+                    catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
+                    foreach (var solid in parts.OfType<Solid>())
+                    {
+                        double a0 = double.MaxValue, a1 = double.MinValue, c0 = double.MaxValue, c1 = double.MinValue;
+                        foreach (Edge edge in solid.Edges)
+                            foreach (var pt in edge.Tessellate())
+                            {
+                                var v = pt - line.Origin;
+                                var a = v.DotProduct(line.Direction) * mm;
+                                var c = v.DotProduct(across) * mm;
+                                a0 = Math.Min(a0, a); a1 = Math.Max(a1, a);
+                                c0 = Math.Min(c0, c); c1 = Math.Max(c1, c);
+                            }
+                        if (a1 - a0 < 3 || c1 - c0 > 1) continue;
+                        bars.Add((c0 + c1) / 2 * sign);
+                    }
+                }
+                if (bars.Count == 0) return "";
+                const double tol = 0.2;
+                bool Hits(double from, double to) => bars.Any(b => b > from - tol && b < to + tol);
+                // налезает сейчас, а до отражения (то же с другой стороны линии) — нет
+                if (!Hits(lo, hi) || bars.Any(b => -b > lo - tol && -b < hi + tol)) return "";
+                // за стержни: линия выше всех стержней в полосе числа на прежний промежуток (не меньше 1 мм)
+                var hit = bars.Where(b => b > lo - tol && b < hi + tol).ToList();
+                var near = bars.Where(b => b > -tol).DefaultIfEmpty(0).Min();
+                var space = Math.Max(1.0, Math.Abs(near));
+                var beyond = bars.Where(b => b > -tol).Max() + space;
+                // от стержней: верх числа ниже ближнего стержня на 0,5 мм
+                var away = near - hi - 0.5;
+                var move = Math.Abs(beyond) <= Math.Abs(away) ? beyond : away;
+                // проверка: на новом месте число стержни не задевает
+                var shifted = bars.Select(b => b - move).ToList();
+                if (shifted.Any(b => b > lo - tol && b < hi + tol))
+                    return $"; число легло на стержень (стержней в полосе числа {hit.Count}) — места рядом нет, не тронуто";
+                if (Math.Abs(move) > 10)
+                    return $"; число легло на стержень — сдвиг {Math.Abs(move):0.#} мм листа велик, не тронуто";
+                var who = MultiOwner(view, dim) ?? (Element)dim;
+                var wasPinned = who.Pinned;
+                if (wasPinned) who.Pinned = false;
+                MoveOwned(who, across * (sign * move / mm));
+                if (wasPinned) who.Pinned = true;
+                return $"; число легло на стержень — линия сдвинута на {move:0.#} мм листа ({(move > 0 ? "за стержень" : "от стержня")})";
+            }
+            catch (Exception ex)
+            {
+                // разбор и сдвиг никогда не роняют вид
+                return "; число у стержня не проверено — " + ex.Message.Split('\n')[0];
+            }
+        }
+
         private void Place(View view, ViewState state, Dimension dim, DimensionState s)
         {
             var head = $"размер | {view.Name} | {RevitCompat.Value(dim.Id)} | {Mm(s.Values)} | ";
@@ -4017,6 +4178,7 @@ namespace RASv2.BlockMirrorRotation.Revit
                         if (dim.Curve is Line moved) line = moved;
                     }
                 }
+                info += TextOffBar(view, dim, mm);
                 _report.Debug.Add(head + info + " — отражён вместе с элементами");
                 return;
             }
