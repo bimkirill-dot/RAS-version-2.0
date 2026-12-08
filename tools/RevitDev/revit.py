@@ -22,7 +22,7 @@ def token():
         return f.read().strip()
 
 
-def call(method, route, body=None, timeout=3600):
+def call(method, route, body=None, timeout=4 * 3600):
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(BASE + route, data=data, method=method, headers={"Content-Type": "application/json"})
     try:

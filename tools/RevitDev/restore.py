@@ -197,12 +197,22 @@ def _failures(sender, e):
         return
     for m in fa.GetFailureMessages():
         if m.GetSeverity() != FailureSeverity.Warning:
+            # ошибка мимо обработчиков операций — окно Revit «Ошибка - необходимо исправить» останавливало прогон мостом
+            # до нажатия «Отмена» (07.12.2026, прогон 80–109: «Зависимости не выполняются»): запомнить и откатить операцию
+            key = u'ОШИБКА {0} | {1} | {2}'.format(m.GetDescriptionText(), fa.GetTransactionName(),
+                                                   u', '.join(str(i.Value) for i in list(m.GetFailingElementIds())[:5]))
+            _late[key] = _late.get(key, 0) + 1
+            from Autodesk.Revit.DB import FailureProcessingResult
+            e.SetProcessingResult(FailureProcessingResult.ProceedWithRollBack)
             continue
         key = u'{0} | {1}'.format(m.GetDescriptionText(), u'; '.join(e.GetFailuresAccessor().GetTransactionName() for _ in [0]))
         _late[key] = _late.get(key, 0) + 1
         fa.DeleteWarning(m)
 failHandler = _EH[FailuresProcessingEventArgs](_failures)
 doc.Application.FailuresProcessing += failHandler
+# exp: «шаг,шаг» — выключить правила модуля на этот прогон (Restorer.Off, переменная RAS_MIRROR_EXP)
+from System import Environment as _Env
+_Env.SetEnvironmentVariable('RAS_MIRROR_EXP', args.get('exp') or '')
 try:
     # оси переименовываются, как делает разработчик (01.12.2026: «мы и так оси переназываем, чтобы снизу вверх шли А Б В»);
     # rename: false — без переименования
