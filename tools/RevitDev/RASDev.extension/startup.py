@@ -24,7 +24,8 @@ from System.Net.Sockets import TcpListener
 from System.Threading import Thread, ThreadStart, ManualResetEvent
 from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent
 
-PORT = 48890
+# свой Revit для прогонов рядом с Revit разработчика — запустить с RAS_DEV_PORT=48891 (revit.py — с той же переменной)
+PORT = int(os.environ.get('RAS_DEV_PORT', '48890'))
 _DIR = os.path.join(os.environ.get('LOCALAPPDATA', ''), 'RAS_v_2.0', 'dev')
 _LOG = os.path.join(_DIR, 'bridge.log')
 _TOKEN_FILE = os.path.join(_DIR, 'token.txt')
