@@ -1568,13 +1568,6 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // «проверьте»
                     var markKey = MarkKey(viewer.Id, line);
                     var wantsHere = _markWants.TryGetValue(markKey, out var feet) && feet.Count > 1 ? feet.Select(w => w * mm).ToList() : null;
-                    // ни два вида не сходятся (до 5 мм), а разброс до 30 мм — общий сдвиг ставит значок на место на одном виде и
-                    // оставляет на остальных столько же, сколько «каждый вид сам», но выдвигает значок к соседним видам: раздвижка
-                    // видов не находила места (08.12.2026, лист 49: 3-3, 4-4 на фасадах СЖм-1 — 198,6 и 216,5 мм). Тогда — как
-                    // было принято: каждый вид поправляет значок под себя
-                    if (wantsHere != null && wantsHere.Max() - wantsHere.Min() <= 30 &&
-                        !wantsHere.Any(a => wantsHere.Count(w => Math.Abs(w - a) <= 5) >= 2))
-                        wantsHere = null;
                     if (!(view is ViewPlan) && wantsHere != null)
                     {
                         var wants = wantsHere;
