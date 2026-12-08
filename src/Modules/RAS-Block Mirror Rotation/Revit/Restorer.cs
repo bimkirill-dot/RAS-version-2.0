@@ -486,6 +486,8 @@ namespace RASv2.BlockMirrorRotation.Revit
         }
 
         private readonly Dictionary<ElementId, TurnInfo> _turned = new Dictionary<ElementId, TurnInfo>();
+        // виды, которые развернуть не вышло (смотрят с другой стороны): их значок, нарисованный зеркально, — по виду
+        private readonly HashSet<ElementId> _notTurned = new HashSet<ElementId>();
 
         // оси и уровни, откреплённые перед разворотом вида, — закрепить снова в конце (Run)
         private readonly HashSet<ElementId> _repin = new HashSet<ElementId>();
@@ -727,6 +729,9 @@ namespace RASv2.BlockMirrorRotation.Revit
                     // развёрнутое обратно сечение — значок уже поставлен разворотом (TurnInfo); отражённый ещё раз, он сбивал
                     // надписи размеров самого сечения (08.12.2026, лист 29, «СЖм-16 Выпуск сечение»: «40*», «135» — к маркам)
                     if (_turned.ContainsKey(section.Id)) continue;
+                    // неразвёрнутый вид смотрит с другой стороны — значок зеркальный по нему; отражённый ещё раз, он уходил
+                    // с места, а сдвиг обратно не шёл (08.12.2026, лист 231, «СЖм-25_Разрез 2-2_Опалубка»: «2» — внутрь фасада)
+                    if (_notTurned.Contains(section.Id)) continue;
                     double before;
                     try { before = Miss(viewer, kv.Value); }
                     catch (Autodesk.Revit.Exceptions.ApplicationException) { continue; }
@@ -1117,6 +1122,7 @@ namespace RASv2.BlockMirrorRotation.Revit
 
         private void NotTurned(View view, string head, List<string> why)
         {
+            _notTurned.Add(view.Id);
             _report.Add(view, null, "вид", "после отражения смотрит с другой стороны (оси и чертёж слева направо наоборот) — развернуть не вышло, " +
                                           "оформление поставлено по развёрнутому, проверьте");
             _report.Debug.Add(head + " | не развёрнут: " + string.Join("; ", why));
