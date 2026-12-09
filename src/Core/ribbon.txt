@@ -36,6 +36,7 @@ ModelHistory = только тест
 ClashAnalysis = работает
 SheetManager = работает
 RebarRecords = работает
+BlockMirrorRotation = только тест
 
 {Люди}
 BIM = Poletayev_BIM
@@ -61,3 +62,7 @@ ClashAnalysis.ExportTasks подпись="Задачи выгрузки" дос�
 SheetManager.Sign подпись="Подпись" доступна="BIM"
 [Арматура]
 RebarRecords.Clean подпись="Записи арматуры" доступна="BIM"
+
+[[КЖ]]
+[Блоки]
+BlockMirrorRotation.Mirror подпись="Отразить блок" доступна="Poletayev_BIM"

@@ -22,6 +22,9 @@ namespace RASv2.ClashAnalysis.Export
         private readonly ExportJournal _j;
         private readonly DateTime _sent = DateTime.Now;
         private Process _process;
+        // окна фонового Revit, пока он открывается и не взял задание (окна плагинов, загруженных раньше RAS, — «неподписанная
+        // надстройка»); дальше — его собственный WindowSweeper
+        private WindowSweeper _sweeper;
         private bool _cancelled;
 
         public int Year { get; }
@@ -85,6 +88,8 @@ namespace RASv2.ClashAnalysis.Export
             info.EnvironmentVariables.Remove(ScheduleBook.EnvVar);
             _process = Process.Start(info);
             _j.Line($"Revit {Year}: запущен фоновый (процесс {_process?.Id}), свёрнут; откроется примерно за минуту");
+            if (_process != null)
+                _sweeper = new WindowSweeper(_process.Id, () => IntPtr.Zero, m => _j.Line($"Revit {Year}, фоновый: {m}"));
         }
 
         /// <summary>Прочитать ход; изменившиеся строки — в changed. Пропал или не взял задание — закончить с ошибкой.</summary>
@@ -92,6 +97,7 @@ namespace RASv2.ClashAnalysis.Export
         {
             if (Finished) return;
             var progress = NwcWorkers.Read<HandoffProgress>(NwcWorkers.ProgressPath(_dir, _id));
+            if (progress != null || Finished) StopSweeper();
             if (progress != null)
             {
                 foreach (var s in progress.Items)
@@ -169,8 +175,15 @@ namespace RASv2.ClashAnalysis.Export
             }
         }
 
+        private void StopSweeper()
+        {
+            _sweeper?.Dispose();
+            _sweeper = null;
+        }
+
         private void FailAll(string reason, Action<NwcProgress> changed = null, NwcState state = NwcState.Failed)
         {
+            StopSweeper();
             Finished = true;
             foreach (var p in _items.Where(x => x.State == NwcState.Waiting || x.State == NwcState.Working))
             {

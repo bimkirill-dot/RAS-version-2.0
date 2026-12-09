@@ -50,6 +50,10 @@ namespace RASv2.ClashAnalysis
         private UIApplication _app;
         private System.Threading.Timer _waker;
         private System.Windows.Threading.DispatcherTimer _toasts;
+        // Revit без человека (фоновый выгрузчик, расписание): окна других плагинов — закрывать, «неподписанная надстройка» — «Всегда
+        // загружать» (08.12.2026)
+        private WindowSweeper _sweeper;
+        private volatile IntPtr _mainWindow;
 
         internal void Start(IModuleContext context)
         {
@@ -108,13 +112,22 @@ namespace RASv2.ClashAnalysis
 
             _scheduled = _worker == null && Environment.GetEnvironmentVariable(ScheduleBook.EnvVar) == "1";
             if (_scheduled) _log.Info("Расписание: Revit открыт планировщиком Windows — выгрузит, что пора, и закроется");
+            if (_worker != null || _scheduled)
+            {
+                WindowSweeper.HookOwnWindows();
+                _sweeper = new WindowSweeper(System.Diagnostics.Process.GetCurrentProcess().Id, () => _mainWindow, m => _log.Info("Revit без человека: " + m));
+            }
             // фоновый выгрузчик и Revit по расписанию — без моста: «Показать в Revit» с сайта не должна уйти в свёрнутый Revit без человека
             if (_worker != null || _scheduled) return;
             _server = BridgeServer.Start(_site, () => _status, _queue.Ask, _log);
             if (_server != null) _log.Info("Мост запущен: 127.0.0.1:" + _server.Port + ", сайт — " + _site);
         }
 
-        internal void Stop() => _server?.Dispose();
+        internal void Stop()
+        {
+            _server?.Dispose();
+            _sweeper?.Dispose();
+        }
 
         /// <summary>«Коллизии элемента»: выделенное — на сайт; ничего не выделено — подсказка.</summary>
         internal void OpenElementClashes(UIDocument uidoc)
@@ -249,6 +262,7 @@ namespace RASv2.ClashAnalysis
         private void OnIdling(object sender, IdlingEventArgs e)
         {
             if (!(sender is UIApplication app)) return;
+            if (_sweeper != null && _mainWindow == IntPtr.Zero) _mainWindow = app.MainWindowHandle;
             _worker?.OnIdling(app);
             _app = app;
             if (_scheduled && !_scheduleStarted)

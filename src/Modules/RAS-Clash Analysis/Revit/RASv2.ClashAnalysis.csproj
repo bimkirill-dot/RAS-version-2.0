@@ -29,6 +29,9 @@
        в .NET 8 — уже в составе -->
   <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
     <Reference Include="System.Net.Http" />
+    <!-- кнопки чужих окон в Revit без человека (Export\WindowSweeper): в .NET 8 — в составе WPF -->
+    <Reference Include="UIAutomationClient" />
+    <Reference Include="UIAutomationTypes" />
   </ItemGroup>
 
 </Project>
