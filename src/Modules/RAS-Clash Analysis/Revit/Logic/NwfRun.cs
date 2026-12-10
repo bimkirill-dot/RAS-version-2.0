@@ -74,7 +74,8 @@ namespace RASv2.ClashAnalysis.Logic
                     else if (plan.Tests.Count == 0) plan.ReportsSkip = "отчёты не выгружены: у строки нет файлов проверок";
                     else if (formats.Count == 0) plan.ReportsSkip = "отчёты не выгружены: не выбран ни один формат";
                     else if (ExportNodes.HasLabel(ExportNodes.ReportPath(row, common, when, formats[0])))
-                        plan.ReportsSkip = "отчёты не выгружены: {Блок} в папке отчётов не определить — у моделей строки разные блоки или блок не найден";
+                        plan.ReportsSkip = "отчёты не выгружены: в папке отчётов не подставить " +
+                                           ExportNodes.Unfilled(ExportNodes.ReportPath(row, common, when, formats[0]), row, common);
                     else
                         plan.Reports = formats.Select(f => new NwfToolReport { Format = f, Folder = ExportNodes.ReportPath(row, common, when, f) }).ToList();
                 }
@@ -85,7 +86,7 @@ namespace RASv2.ClashAnalysis.Logic
                     .Select(m => ExportNodes.NwcPath(row, m, common))
                     .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 if (ExportNodes.HasLabel(plan.NwfPath))
-                    plan.Skip = $"{{Блок}} в папке или имени NWF не определить: у моделей «{row.Name}» разные блоки или блок не найден";
+                    plan.Skip = $"в папке или имени NWF «{row.Name}» не подставить " + ExportNodes.Unfilled(plan.NwfPath, row, common);
                 else if (!NwcRunPlan.IsRooted(plan.NwfPath))
                     plan.Skip = $"не задана папка: ни «Папки задачи», ни полного пути в «Папке для NWF» у «{row.Name}»";
                 else if (reportsOnly && !plan.RunTests)

@@ -1209,12 +1209,14 @@ namespace RASv2.ClashAnalysis.UI
             var blocks = models.Select(m => ExportNodes.BlockOf(m, _common)).Where(b => b.Length > 0)
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var block = blocks.FirstOrDefault() ?? "S1";
+            // {Отдел} — так же: общий отдел моделей строки; для примера — первый из них
+            var department = models.Select(m => ExportNodes.DepartmentOf(m, _common)).FirstOrDefault(d => d.Length > 0) ?? "KJ";
             var root = Folder.Text.Trim();
             // примеров под папками NWC и NWF нет (разработчик, 07.11.2026: «пример просто уберём, он не нужен»)
 
             var on = Checked();
             var format = on.Contains("HTML") ? "HTML" : on.FirstOrDefault() ?? "";
-            var report = ExportNodes.InProject(root, ExportNames.Fill(ReportFolder.Text, ExportNodes.Labels(block, null, _common, DateTime.Now, format)));
+            var report = ExportNodes.InProject(root, ExportNames.Fill(ReportFolder.Text, ExportNodes.Labels(block, null, _common, DateTime.Now, format, department)));
             ReportExample.Text = report.Length == 0 ? "Папка не задана" : "Пример: " + report;
             ReportExample.ToolTip = report;
         }

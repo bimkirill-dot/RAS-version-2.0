@@ -318,7 +318,7 @@ namespace RASv2.Tests
                 Check(ExportNodes.NwfPath(s1, c) == @"D:\NWF\S1\S1_ВК.nwf", "полный путь — как есть");
                 Check(ExportNodes.InProject("", @"{Блок}") == "{Блок}" && ExportNodes.InProject(@"\\srv\P", "") == @"\\srv\P", "пустые части");
             });
-            yield return Case("проверки строк: NWC без даты, NWF постоянная, отчёты без отдела, неизвестная метка", () =>
+            yield return Case("проверки строк: NWC без даты, NWF постоянная, {Отдел} — везде (10.12.2026), неизвестная метка", () =>
             {
                 Check(ExportNodes.CheckNwcFolder(@"{Блок}\NWC\{Отдел}") == null && ExportNodes.CheckNwcFolder(@"{Блок}\{Дата}") != null, "NWC — без даты");
                 Check(ExportNodes.CheckNwfFolder(@"NWF\S1") == null && ExportNodes.CheckNwfFolder("{Блок}") == null &&
@@ -326,9 +326,10 @@ namespace RASv2.Tests
                 Check(ExportNodes.CheckNwfName("S1_ВК") == null && ExportNodes.CheckNwfName("{Блок}_ВК") == null && ExportNodes.CheckNwfName("{Дата}_ВК") != null,
                       "имя NWF — только {Блок}");
                 Check(ExportNodes.CheckNwfName(" ") != null && ExportNodes.CheckNwfName("S1:ВК") != null, "пусто и недопустимые знаки");
-                Check(ExportNodes.CheckReportFolder(@"Отчеты\{Дата}\S1\ВК\{Формат}") == null && ExportNodes.CheckReportFolder(@"{Отдел}") != null &&
+                Check(ExportNodes.CheckReportFolder(@"Отчеты\{Дата}\S1\ВК\{Формат}") == null && ExportNodes.CheckReportFolder(@"{Отдел}") == null &&
                       ExportNodes.CheckReportFolder(@"{Блок}\{Дата}") == null,
-                    "отчёты — с форматом и блоком (09.11.2026), без отдела");
+                    "отчёты — с форматом, блоком (09.11.2026) и отделом (10.12.2026)");
+                Check(ExportNodes.CheckNwfFolder(@"NWF\{Отдел}") == null && ExportNodes.CheckNwfName("{Блок}_{Отдел}") == null, "NWF — и с {Отдел}");
                 // {Блок} строки — общий блок её моделей; разные — NWF не делается, с причиной
                 var rb = Sample(out var rbHigh, out var rbMid);
                 rbMid.Settings.NwfFolder = @"NWF\{Блок}";
@@ -338,7 +339,23 @@ namespace RASv2.Tests
                 var rbPlan = NwfRunPlan.Build(rbMid, common, new DateTime(2026, 11, 9, 10, 0, 0)).Single();
                 Check(rbPlan.Skip == null && rbPlan.Reports[0].Folder.Contains(@"\Отчеты\S01\09.11.2026 10-00"), "отчёты — в папку блока: " + rbPlan.Reports[0].Folder);
                 rbMid.Settings.Models.Add(new ExportModel { Path = "0000_01_01_S2_KJ01_01_M3.rvt" });
-                Check(ExportNodes.RowBlock(rbMid, common) == "" && NwfRunPlan.Build(rbMid, common).Single().Skip.StartsWith("{Блок}"), "разные блоки — NWF с причиной");
+                var skip = NwfRunPlan.Build(rbMid, common).Single().Skip;
+                Check(ExportNodes.RowBlock(rbMid, common) == "" && skip != null && skip.Contains("{Блок} — у моделей разные блоки"), "разные блоки — NWF с причиной: " + skip);
+                // {Отдел} строки — общий отдел её моделей, как {Блок} (10.12.2026); разные — NWF и отчёты с причиной
+                var withDeps = new ExportSettings { Departments = { new DepartmentTemplate { Department = "KJ" }, new DepartmentTemplate { Department = "AR" } } };
+                Sample(out _, out var dMid);
+                dMid.Settings.Models = Models("S1", "KJ");
+                dMid.Settings.NwfFolder = @"NWF\{Отдел}";
+                dMid.Settings.NwfName = "{Блок}_{Отдел}";
+                dMid.Settings.MakeReports = true;
+                dMid.Settings.ReportFolder = @"Отчеты\{Отдел}\{Дата}";
+                var dPlan = NwfRunPlan.Build(dMid, withDeps, new DateTime(2026, 12, 10, 9, 0, 0)).Single();
+                Check(ExportNodes.RowDepartment(dMid, withDeps) == "KJ" && dPlan.Skip == null && dPlan.NwfPath.EndsWith(@"\NWF\KJ\S01_KJ.nwf") &&
+                      dPlan.Reports[0].Folder.Contains(@"\Отчеты\KJ\10.12.2026 09-00"), "отдел строки — KJ: " + dPlan.NwfPath + " | " + dPlan.Reports[0].Folder);
+                dMid.Settings.Models = Models("S1", "KJ", "AR");
+                var dSkip = NwfRunPlan.Build(dMid, withDeps).Single();
+                Check(ExportNodes.RowDepartment(dMid, withDeps) == "" && dSkip.Skip != null && dSkip.Skip.Contains("разные отделы (KJ, AR)"),
+                      "разные отделы — NWF с причиной: " + dSkip.Skip);
                 var bad = ExportNodes.CheckReportFolder(@"{Проект}\{Дата}");
                 Check(bad != null && bad.Contains("{Проект}"), "неизвестная метка: " + bad);
             });

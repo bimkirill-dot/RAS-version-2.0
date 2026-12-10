@@ -278,9 +278,11 @@ namespace RASv2.ClashAnalysis.Logic
         // проверку „из разных блоков“ — убрать»)
         // {Блок} в NWF и отчётах — снова (разработчик, 09.11.2026: «метку блок — в пути NWC, NWF, отчётов и так далее»): блок строки —
         // общий блок её моделей (ExportNodes.RowBlock); разные или ни одного — NWF и отчёты не делаются, с причиной
-        public static readonly string[] NwfFolderLabels = { "Блок" };
-        public static readonly string[] NwfNameLabels = { "Блок" };
-        public static readonly string[] ReportFolderLabels = { "Дата", "Формат", "Блок" };
+        // {Отдел} в NWF и отчётах (разработчик, 10.12.2026: «сегрегация по отделу — в каждый путь можно добавить метку {Отдел}»):
+        // как {Блок} — общий отдел моделей строки (ExportNodes.RowDepartment); разные или ни одного — NWF и отчёты не делаются, с причиной
+        public static readonly string[] NwfFolderLabels = { "Блок", "Отдел" };
+        public static readonly string[] NwfNameLabels = { "Блок", "Отдел" };
+        public static readonly string[] ReportFolderLabels = { "Дата", "Формат", "Блок", "Отдел" };
         public static readonly string[] RvtFolderLabels = { "Блок", "Отдел", "Дата" };
 
         // верхняя задача без значения (файл от прежней версии) — по умолчанию
@@ -640,12 +642,15 @@ namespace RASv2.ClashAnalysis.Logic
 
         // ── где что лежит ──
 
-        /// <summary>Метки строки папки: {Блок}, {Отдел} — по модели (нет модели — пусто), {Дата}, {Формат}.</summary>
-        public static Dictionary<string, string> Labels(string block, ExportModel model, ExportSettings common, DateTime date, string format = "") =>
+        /// <summary>
+        /// Метки строки папки: {Блок}, {Отдел} — по модели (нет модели — department: отдел строки, не задан — пусто), {Дата}, {Формат}.
+        /// </summary>
+        public static Dictionary<string, string> Labels(string block, ExportModel model, ExportSettings common, DateTime date, string format = "",
+                                                        string department = null) =>
             new Dictionary<string, string>
             {
                 ["Блок"] = block ?? "",
-                ["Отдел"] = model == null ? "" : ExportNames.Department(model.Path, common.Departments.Select(d => d.Department)),
+                ["Отдел"] = model == null ? department ?? "" : DepartmentOf(model, common),
                 ["Дата"] = DateLabel(date, common.DateFormat),
                 ["Формат"] = format ?? "",
             };
@@ -682,13 +687,54 @@ namespace RASv2.ClashAnalysis.Logic
             return blocks.Count == 1 ? blocks[0] : "";
         }
 
+        /// <summary>Отдел модели — код из таблицы отделов, найденный в имени («KJ» в «…_KJ01_…»); нет — пусто.</summary>
+        public static string DepartmentOf(ExportModel model, ExportSettings common) =>
+            ExportNames.Department(model.Path, common.Departments.Select(d => d.Department));
+
+        /// <summary>
+        /// Отдел строки — для {Отдел} в NWF и отчётах, как RowBlock: у всех её моделей (включённых) один отдел — он; разные или ни
+        /// одного — пусто (метка не подставляется, NWF и отчёты не делаются — NwfRunPlan).
+        /// </summary>
+        public static string RowDepartment(ExportTask task, ExportSettings common)
+        {
+            var list = RowDepartments(task, common);
+            return list.Count == 1 ? list[0] : "";
+        }
+
+        /// <summary>Отделы включённых моделей строки, без повторов (для причины «разные отделы»).</summary>
+        public static List<string> RowDepartments(ExportTask task, ExportSettings common) =>
+            (ModelsOf(task) ?? new List<ExportModel>()).Where(m => !m.Off && !string.IsNullOrWhiteSpace(m.Path))
+            .Select(m => DepartmentOf(m, common)).Where(d => d.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        /// <summary>Метки строки для NWF и отчётов: блок и отдел — общие у её моделей.</summary>
+        public static Dictionary<string, string> RowLabels(ExportTask task, ExportSettings common, DateTime date, string format = "") =>
+            Labels(RowBlock(task, common), null, common, date, format, RowDepartment(task, common));
+
+        /// <summary>
+        /// Почему метку пути строки не подставить: «{Блок} …», «{Отдел} …» — по оставшимся в пути меткам; всё подставилось — null.
+        /// </summary>
+        public static string Unfilled(string path, ExportTask task, ExportSettings common)
+        {
+            var left = ExportNames.LabelsIn(path);
+            if (left.Count == 0) return null;
+            var why = new List<string>();
+            if (left.Contains("Блок", StringComparer.OrdinalIgnoreCase)) why.Add("{Блок} — у моделей разные блоки или блок не найден");
+            if (left.Contains("Отдел", StringComparer.OrdinalIgnoreCase))
+            {
+                var deps = RowDepartments(task, common);
+                why.Add("{Отдел} — " + (deps.Count > 1 ? "у моделей разные отделы (" + string.Join(", ", deps) + ")" : "отдел не найден в именах моделей"));
+            }
+            if (why.Count == 0) why.Add("{" + left[0] + "} не подставить");
+            return string.Join("; ", why);
+        }
+
         /// <summary>Путь с меткой, которую не подставить (блок строки не определён): «{Блок}» осталась как есть.</summary>
         public static bool HasLabel(string path) => ExportNames.LabelsIn(path).Count > 0;
 
         /// <summary>Постоянная NWF строки: папка — строка по дереву, имя — своё или название строки; {Блок} — блок строки.</summary>
         public static string NwfPath(ExportTask task, ExportSettings common)
         {
-            var labels = Labels(RowBlock(task, common), null, common, DateTime.Today);
+            var labels = RowLabels(task, common, DateTime.Today);
             return InProject(FolderOf(task), ExportNames.Fill(NwfFolderOf(task), labels)) + "\\" + ExportNames.Fill(NwfNameOf(task), labels).Trim() + ".nwf";
         }
 
@@ -716,7 +762,7 @@ namespace RASv2.ClashAnalysis.Logic
 
         /// <summary>Папка отчётов строки на дату запуска (одна на весь запуск) и формат («XML», «HTML»).</summary>
         public static string ReportPath(ExportTask task, ExportSettings common, DateTime runDate, string format) =>
-            InProject(FolderOf(task), ExportNames.Fill(ReportFolderOf(task), Labels(RowBlock(task, common), null, common, runDate, format)));
+            InProject(FolderOf(task), ExportNames.Fill(ReportFolderOf(task), RowLabels(task, common, runDate, format)));
 
         // ── модели ──
 
@@ -763,15 +809,15 @@ namespace RASv2.ClashAnalysis.Logic
         public static string CheckNwcFolder(string folder) =>
             CheckLabels(folder, "Папка для NWC", NwcFolderLabels, "даты в папке NWC быть не должно: NWF ищет NWC по постоянному пути");
 
-        /// <summary>Папка для NWF: без меток — NWF постоянная (регламент); null — всё верно.</summary>
+        /// <summary>Папка для NWF: только {Блок}, {Отдел} — NWF постоянная (регламент); null — всё верно.</summary>
         public static string CheckNwfFolder(string folder) =>
-            CheckLabels(folder, "Папка для NWF", NwfFolderLabels, "NWF постоянная — в папке только {Блок}");
+            CheckLabels(folder, "Папка для NWF", NwfFolderLabels, "NWF постоянная — в папке только {Блок} и {Отдел}");
 
         /// <summary>Имя NWF (уже с названием строки, если поле пусто): без меток, знаки — как в имени файла; null — всё верно.</summary>
         public static string CheckNwfName(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return "Нужно имя NWF.";
-            var labels = CheckLabels(name, "Имя NWF", NwfNameLabels, "NWF постоянная — в имени только {Блок}");
+            var labels = CheckLabels(name, "Имя NWF", NwfNameLabels, "NWF постоянная — в имени только {Блок} и {Отдел}");
             if (labels != null) return labels;
             var plain = ExportNames.Fill(name, NwfNameLabels.ToDictionary(l => l, l => "x"));
             return plain.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ? "Имя NWF: недопустимые знаки в имени файла." : null;
@@ -799,9 +845,9 @@ namespace RASv2.ClashAnalysis.Logic
         public static string CheckRvtFolder(string folder) =>
             CheckLabels(folder, "Папка для RVT", RvtFolderLabels, "в папке RVT — только {Блок}, {Отдел} и {Дата}");
 
-        /// <summary>Папка для отчётов: только {Дата}, {Формат}; null — всё верно.</summary>
+        /// <summary>Папка для отчётов: {Дата}, {Формат}, {Блок}, {Отдел}; null — всё верно.</summary>
         public static string CheckReportFolder(string folder) =>
-            CheckLabels(folder, "Папка для отчётов", ReportFolderLabels, "в папке отчётов — только {Дата}, {Формат} и {Блок}");
+            CheckLabels(folder, "Папка для отчётов", ReportFolderLabels, "в папке отчётов — только {Дата}, {Формат}, {Блок} и {Отдел}");
 
         private static string CheckLabels(string text, string what, string[] allowed, string why)
         {
