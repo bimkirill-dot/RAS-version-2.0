@@ -50,6 +50,20 @@ namespace RASv2.Tests
                 Check(ReportPath.Date("08.11.2026 18-05") == new DateTime(2026, 11, 8) && ReportPath.Date("2026-11-08 18-05") == new DateTime(2026, 11, 8) &&
                       ReportPath.Date("2026.11.08 18-05") == new DateTime(2026, 11, 8), "дата со временем «ЧЧ-мм» — дата");
             });
+            yield return Case("время прогона из папки: «2026-12-07 17-24» → 17:24; без времени — по дню отчёта", () =>
+            {
+                Check(ReportPath.Time("2026-12-07 17-24") == new TimeSpan(17, 24, 0) && ReportPath.Time("08.11.2026 18.05") == new TimeSpan(18, 5, 0) &&
+                      ReportPath.Time("08.11.2026 9-30") == new TimeSpan(9, 30, 0), "ЧЧ-мм, ЧЧ.мм, час одной цифрой");
+                Check(ReportPath.Time("08.10.2026") == null && ReportPath.Time("08.11.2026 25-00") == null && ReportPath.Time("Прогон 3-4") == null &&
+                      ReportPath.Time("08.11.2026 повтор 18-05") == null, "нет времени / неверное / не сразу за датой");
+                var p = ReportPath.Parse(Root, Root + @"\S04\2026-12-07 16-06\XML\КЖ_АР.xml");
+                var q = ReportPath.Parse(Root, Root + @"\S04\2026-12-07 17-24\XML\КЖ_АР.xml");
+                // отчёт с датой из Navisworks (11:05) — всё равно в прогоне своей папки
+                Check(p.Run(new DateTime(2026, 12, 7, 11, 5, 12)) == new DateTime(2026, 12, 7, 16, 6, 0) &&
+                      q.Run(new DateTime(2026, 12, 7, 17, 26, 26)) == new DateTime(2026, 12, 7, 17, 24, 0), "два прогона за день — по папкам: " + p.Run(DateTime.Now));
+                var old = ReportPath.Parse(Root, Root + @"\08.10.2026\XML\S1\отчёт.xml");
+                Check(old.RunTime == null && old.Run(new DateTime(2026, 10, 8, 15, 30, 0)) == new DateTime(2026, 10, 8), "папка без времени — день");
+            });
             yield return Case("дата отчёта: из отчёта → из папки (с временем файла) → время файла", () =>
             {
                 var fileTime = new DateTime(2026, 10, 12, 15, 30, 0);

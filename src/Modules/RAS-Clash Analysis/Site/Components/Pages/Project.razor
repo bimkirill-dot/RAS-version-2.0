@@ -467,7 +467,7 @@
                                                 <span class="group-title">@sg.Title</span>
                                                 <span class="group-count">@Fmt.Plural(sg.Reports.Count, "отчёт", "отчёта", "отчётов") · @Fmt.Plural(sg.Reports.Sum(r => r.Results), "коллизия", "коллизии", "коллизий") в отчётах</span>
                                                 @SumDelta(sg.Reports, g.Subgroups.Where(x => x.Day < sg.Day).OrderByDescending(x => x.Day).FirstOrDefault()?.Reports)
-                                                @MissingMark(g.Block, sg.Day)
+                                                @MissingMark(g.Block, MissingDay(g, sg))
                                                 @if (sg.Day == g.Subgroups.Max(x => x.Day) && sg.Reports.All(r => r.Latest))
                                                 {
                                                     <AuthorizeView Roles="admin" Context="auth">
@@ -484,7 +484,7 @@
                                                 @ReportLine(r)
                                             }
                                             @* договорились выгружать все проверки, даже пустые: нет отчёта — ошибка выгрузки *@
-                                            foreach (var (t, _) in _missing.Where(m => m.Test.Block == g.Block && m.Run == sg.Day && InCriticality(m.Test)))
+                                            foreach (var (t, _) in _missing.Where(m => m.Test.Block == g.Block && m.Run == MissingDay(g, sg) && InCriticality(m.Test)))
                                             {
                                                 <tr class="missing-row">
                                                     <td colspan="5">
@@ -715,7 +715,7 @@
     private List<DeletedReportRow> _deleted = new();
 
     private static string BlockRunTitle(string block, DateTime? day) =>
-        "прогон " + (string.IsNullOrEmpty(block) ? "" : ReportPath.BlockTitle(block) + " · ") + (day.HasValue ? Fmt.Day(day.Value) : "");
+        "прогон " + (string.IsNullOrEmpty(block) ? "" : ReportPath.BlockTitle(block) + " · ") + (day.HasValue ? RunTitle(day.Value) : "");
 
     private void AskDeleteReport(ReportRow r) => AskDeleteReports(new[] { r }, "отчёт «" + System.IO.Path.GetFileName(r.FilePath) + "»");
 
@@ -1879,8 +1879,9 @@
                     .Select(g => new ReportGroup
                     {
                         Key = "b:" + g.Key, Title = ReportPath.BlockTitle(g.Key), Reports = g.ToList(), Block = g.Key,
-                        Subgroups = g.GroupBy(r => r.ReportDate.Date).OrderByDescending(d => d.Key)
-                            .Select(d => new ReportGroup { Key = "b:" + g.Key + "|d:" + d.Key.ToString("yyyyMMdd"), Title = Fmt.Day(d.Key), Reports = SortedReports(d), Day = d.Key })
+                        // прогон — дата и время папки («2026-12-07 17-24»), если время в названии есть; иначе — день
+                        Subgroups = g.GroupBy(RunOf).OrderByDescending(d => d.Key)
+                            .Select(d => new ReportGroup { Key = "b:" + g.Key + "|d:" + d.Key.ToString("yyyyMMddHHmm"), Title = RunTitle(d.Key), Reports = SortedReports(d), Day = d.Key })
                             .ToList(),
                     }).ToList();
             case "block":
@@ -1904,6 +1905,20 @@
                 return new List<ReportGroup> { new ReportGroup { Key = null, Reports = SortedReports(reports) } };
         }
     }
+
+    /// <summary>Прогон отчёта: дата и время из названия папки, если время там есть; иначе — день отчёта.</summary>
+    private DateTime RunOf(ReportRow r) => ReportPath.Parse(_project?.Folder, r.FilePath).Run(r.ReportDate);
+
+    /// <summary>«07.12.2026 17:24» — прогон со временем; «07.12.2026» — без времени.</summary>
+    private static string RunTitle(DateTime run) => run.TimeOfDay == TimeSpan.Zero ? Fmt.Day(run) : Fmt.Date(run);
+
+    /// <summary>
+    /// День для «нет отчёта» у прогона (проверки без отчёта считаются по дням): только у последнего прогона этого дня в блоке,
+    /// у остальных — день, которого нет (ничего не покажет).
+    /// </summary>
+    private static DateTime MissingDay(ReportGroup g, ReportGroup sg) =>
+        sg.Day.HasValue && sg.Day == g.Subgroups.Where(x => x.Day.HasValue && x.Day.Value.Date == sg.Day.Value.Date).Max(x => x.Day)
+            ? sg.Day.Value.Date : DateTime.MinValue;
 
     private void OnReportGroupChanged(ChangeEventArgs e)
     {

@@ -16,6 +16,15 @@ namespace RASv2.ClashAnalysis.Site.Logic
         public string Block { get; set; } = "";
         /// <summary>Дата прогона из названия папки («08.10.2026»); null — нет.</summary>
         public DateTime? RunDate { get; set; }
+        /// <summary>Время прогона из той же папки («2026-12-07 17-24» → 17:24); null — в названии нет времени.</summary>
+        public TimeSpan? RunTime { get; set; }
+
+        /// <summary>
+        /// Прогон отчёта для показа «блок → прогон»: дата и время из папки, если время в названии есть (папки «Задач выгрузки» —
+        /// «{Дата} ЧЧ-мм», 08.11.2026); иначе — день отчёта (несколько прогонов за день без времени в папке не различить).
+        /// </summary>
+        public DateTime Run(DateTime reportDate) =>
+            RunDate.HasValue && RunTime.HasValue ? RunDate.Value.Date + RunTime.Value : reportDate.Date;
     }
 
     /// <summary>
@@ -33,6 +42,7 @@ namespace RASv2.ClashAnalysis.Site.Logic
         private static readonly Regex BlockWord = new Regex(@"^\s*(блок|секция|корпус)[\s\-_№]*0*(\d+)\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex DateDmy = new Regex(@"(?<!\d)(\d{1,2})[.\-_](\d{1,2})[.\-_](\d{4}|\d{2})(?!\d)", RegexOptions.CultureInvariant);
         private static readonly Regex DateYmd = new Regex(@"(?<!\d)(\d{4})[.\-_](\d{1,2})[.\-_](\d{1,2})(?!\d)", RegexOptions.CultureInvariant);
+        private static readonly Regex TimeAfter = new Regex(@"\G[\s_]+(\d{1,2})[\-.:](\d{2})(?!\d)", RegexOptions.CultureInvariant);
 
         /// <summary>Разобрать путь отчёта относительно папки проекта; ближайшая к файлу подходящая папка главнее.</summary>
         public static ReportPlace Parse(string projectFolder, string filePath)
@@ -49,7 +59,11 @@ namespace RASv2.ClashAnalysis.Site.Logic
                 var b = Block(s);
                 if (b != null) place.Block = b;
                 var d = Date(s);
-                if (d != null) place.RunDate = d;
+                if (d != null)
+                {
+                    place.RunDate = d;
+                    place.RunTime = Time(s);
+                }
             }
             return place;
         }
@@ -94,6 +108,20 @@ namespace RASv2.ClashAnalysis.Site.Logic
                 if (TryDate(year, m.Groups[2].Value, m.Groups[1].Value, out var dmy)) return dmy;
             }
             return null;
+        }
+
+        /// <summary>Время сразу после даты в названии папки: «2026-12-07 17-24», «08.11.2026 18.05», «08.11.2026_9-30»; нет — null.</summary>
+        public static TimeSpan? Time(string segment)
+        {
+            var s = segment ?? "";
+            // та же дата, что берёт Date: ГГГГ-ММ-ДД, если это верная дата, иначе ДД.ММ.ГГГГ
+            var m = DateYmd.Match(s);
+            if (!m.Success || !TryDate(m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value, out _)) m = DateDmy.Match(s);
+            if (!m.Success) return null;
+            var t = TimeAfter.Match(s, m.Index + m.Length);
+            if (!t.Success || t.Index != m.Index + m.Length) return null;
+            if (!int.TryParse(t.Groups[1].Value, out var h) || !int.TryParse(t.Groups[2].Value, out var min) || h > 23 || min > 59) return null;
+            return new TimeSpan(h, min, 0);
         }
 
         /// <summary>
