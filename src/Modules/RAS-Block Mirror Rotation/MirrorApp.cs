@@ -328,19 +328,37 @@ namespace RASv2.BlockMirrorRotation
             try
             {
                 var now = Snapshot.ModelPointsOf(doc, p.Snapshot.ModelPoints.Keys.ToList());
-                var pairs = now.Select(kv => new PointPair(p.Snapshot.ModelPoints[kv.Key].X, p.Snapshot.ModelPoints[kv.Key].Y, kv.Value.X, kv.Value.Y)).ToList();
-                var map = PlanTransform.Fit(pairs);
+                var ids = now.Keys.ToList();
+                var pairs = ids.Select(id => new PointPair(p.Snapshot.ModelPoints[id].X, p.Snapshot.ModelPoints[id].Y, now[id].X, now[id].Y)).ToList();
                 // 1 мм в футах
                 const double mm = 0.001 / 0.3048;
+                // устойчиво: несколько элементов, сдвинутых Revit не как вся модель, запуск не отвергают (11.12.2026, блок S03 —
+                // одна-несколько точек из 613 ушли на 50 мм, и оформление не восстанавливалось вовсе)
+                var map = PlanTransform.FitRobust(pairs, mm, out var outliers);
                 if (map == null)
                 {
-                    Fail(app, journal, "Не удалось понять, как Revit отразил модель (мало элементов модели с точкой) — оформление не восстановлено." +
-                                       Lost(doc, p, journal));
+                    var plain = PlanTransform.Fit(pairs);
+                    if (plain == null)
+                    {
+                        Fail(app, journal, "Не удалось понять, как Revit отразил модель (мало элементов модели с точкой) — оформление не восстановлено." +
+                                           Lost(doc, p, journal));
+                        return;
+                    }
+                    journal.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                        "Преобразование по {0} точкам: x' = {1:0.######}x + {2:0.######}y + {3:0.###}; y' = {4:0.######}x + {5:0.######}y + {6:0.###}; расхождение {7:0.####} фут — " +
+                        "больше 10 % точек сдвинулись иначе", pairs.Count, plain.A, plain.B, plain.C, plain.D, plain.E, plain.F, plain.Residual));
+                    Fail(app, journal, "Модель изменилась, но не как отражение целиком (часть элементов сдвинулась иначе) — оформление не восстановлено. " +
+                                       "Если это ошибка, отмените (Ctrl+Z) и пришлите разработчику журнал." + Lost(doc, p, journal));
                     return;
                 }
                 journal.AppendLine(string.Format(CultureInfo.InvariantCulture,
                     "Преобразование по {0} точкам: x' = {1:0.######}x + {2:0.######}y + {3:0.###}; y' = {4:0.######}x + {5:0.######}y + {6:0.###}; расхождение {7:0.####} фут",
-                    pairs.Count, map.A, map.B, map.C, map.D, map.E, map.F, map.Residual));
+                    pairs.Count - outliers.Count, map.A, map.B, map.C, map.D, map.E, map.F, map.Residual));
+                if (outliers.Count > 0)
+                    journal.AppendLine($"Сдвинулись не как вся модель — элементов {outliers.Count} (оформление у них может встать не на место, проверьте): " +
+                                       string.Join(", ", outliers.OrderByDescending(i => PlanTransform.Miss(map, pairs[i])).Take(30)
+                                           .Select(i => string.Format(CultureInfo.InvariantCulture, "{0} ({1:0} мм)", RevitCompat.Value(ids[i]),
+                                               PlanTransform.Miss(map, pairs[i]) * 304.8))) + (outliers.Count > 30 ? " …" : ""));
                 if (map.IsIdentity(mm) && map.Residual < mm)
                 {
                     journal.AppendLine("Модель не отражена — оформление не трогаю.");
@@ -350,7 +368,7 @@ namespace RASv2.BlockMirrorRotation
                         : "Отражение отменено — модель и оформление не менялись.");
                     return;
                 }
-                if (!map.IsMirror(1e-4) || map.Residual > mm)
+                if (!map.IsMirror(1e-4))
                 {
                     Fail(app, journal, "Модель изменилась, но не как отражение целиком (часть элементов сдвинулась иначе) — оформление не восстановлено. " +
                                        "Если это ошибка, отмените (Ctrl+Z) и пришлите разработчику журнал." + Lost(doc, p, journal));

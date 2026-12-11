@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace RASv2.BlockMirrorRotation.Logic
 {
@@ -93,6 +94,42 @@ namespace RASv2.BlockMirrorRotation.Logic
             }
             t.Residual = worst;
             return t;
+        }
+
+        /// <summary>
+        /// Устойчивый поиск (11.12.2026, блок S03: из 613 точек одна-несколько ушли на 50 мм — «Отразить проект» отражает не всё
+        /// одинаково: элементы «не может быть отражён в эту позицию», оси с изменёнными границами; запуск отвергался целиком):
+        /// пары, разошедшиеся больше tolerance, отбрасываются, преобразование ищется заново — пока все оставшиеся не сойдутся.
+        /// Отброшено больше (1 − keepShare) пар — не отражение целиком, null. outliers — номера отброшенных пар (по исходному списку).
+        /// </summary>
+        public static PlanTransform FitRobust(IList<PointPair> pairs, double tolerance, out List<int> outliers, double keepShare = 0.9)
+        {
+            outliers = new List<int>();
+            if (pairs == null || pairs.Count < 3) return null;
+            var kept = Enumerable.Range(0, pairs.Count).ToList();
+            PlanTransform t = null;
+            for (var round = 0; round < 10; round++)
+            {
+                t = Fit(kept.Select(i => pairs[i]).ToList());
+                if (t == null) return null;
+                if (t.Residual <= tolerance) break;
+                var fit = t;
+                var next = kept.Where(i => Miss(fit, pairs[i]) <= tolerance).ToList();
+                // все разошлись (сдвиг не отражением) — дальше отбрасывать нечего
+                if (next.Count < 3 || next.Count == kept.Count) break;
+                kept = next;
+            }
+            var final = t;
+            outliers = Enumerable.Range(0, pairs.Count).Where(i => Miss(final, pairs[i]) > tolerance).ToList();
+            if (pairs.Count - outliers.Count < Math.Max(3, keepShare * pairs.Count)) return null;
+            return t;
+        }
+
+        /// <summary>Расхождение пары с преобразованием.</summary>
+        public static double Miss(PlanTransform t, PointPair p)
+        {
+            t.Apply(p.X, p.Y, out var rx, out var ry);
+            return Math.Sqrt((rx - p.ToX) * (rx - p.ToX) + (ry - p.ToY) * (ry - p.ToY));
         }
 
         private static double Clean(double v)

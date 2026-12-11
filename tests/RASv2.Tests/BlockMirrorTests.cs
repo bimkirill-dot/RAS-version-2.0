@@ -54,6 +54,25 @@ namespace RASv2.Tests
                 var t = PlanTransform.Fit(pairs);
                 Check(t != null && t.Residual > 0.5, "расхождение " + t?.Residual);
             });
+            yield return Case("устойчиво: пара элементов из многих сдвинулась иначе — отражение найдено, они — отдельным списком", () =>
+            {
+                // 50 точек блока; две ушли на 50 мм (0,164 фута) — как в блоке S03 11.12.2026
+                var many = Enumerable.Range(0, 50).Select(i => (1000.0 + i % 10 * 6.1, 2000.0 + i / 10 * 9.3)).ToArray();
+                var pairs = Pairs((x, y) => (100 - x, y), many);
+                pairs[7] = new PointPair(pairs[7].X, pairs[7].Y, pairs[7].ToX + 0.164, pairs[7].ToY);
+                pairs[31] = new PointPair(pairs[31].X, pairs[31].Y, pairs[31].ToX, pairs[31].ToY - 0.2);
+                const double mm = 0.001 / 0.3048;
+                Check(PlanTransform.Fit(pairs).Residual > mm, "обычный поиск — расхождение больше 1 мм");
+                var t = PlanTransform.FitRobust(pairs, mm, out var outliers);
+                Check(t != null && t.IsMirror(1e-4) && t.Residual <= mm, "устойчивый — отражение: " + t?.Residual);
+                Check(outliers.Count == 2 && outliers.Contains(7) && outliers.Contains(31), "отброшены 7 и 31: " + string.Join(",", outliers));
+                // сдвинулась иначе пятая часть — не отражение целиком
+                for (var i = 0; i < 10; i++) pairs[i] = new PointPair(pairs[i].X, pairs[i].Y, pairs[i].ToX + 1 + i, pairs[i].ToY);
+                Check(PlanTransform.FitRobust(pairs, mm, out _) == null, "больше 10 % — не отражение");
+                // всё как надо — ничего не отброшено
+                var clean = PlanTransform.FitRobust(Pairs((x, y) => (100 - x, y), many), mm, out var none);
+                Check(clean != null && none.Count == 0, "чистое — без отброшенных");
+            });
             yield return Case("точки на одной прямой — отражение не найти", () =>
             {
                 Check(PlanTransform.Fit(Pairs((x, y) => (100 - x, y), (0, 0), (1, 1), (2, 2), (5, 5))) == null, "нашлось по прямой");
